@@ -56,6 +56,13 @@ internal sealed class GCConfig
     public int GCIdleWaitMilliseconds = 5;
 
     /// <summary>
+    /// A free region that stays free this long is decommitted: its pages go back to the OS, and a mutator that takes it
+    /// later commits them again. 0 = at the first GC cycle after it is freed; <see cref="int.MaxValue"/> = never.
+    /// The delay keeps regions reused under a steady load committed: commit costs page faults on every reuse
+    /// </summary>
+    public int DecommitDelayMilliseconds = 1000;
+
+    /// <summary>
     /// Checks that values are consistent with each other and with the memory layout
     /// </summary>
     /// <exception cref="ArgumentException">Throws if configuration is invalid</exception>
@@ -91,9 +98,10 @@ internal sealed class GCConfig
         {
             throw new ArgumentException($"{nameof(GlobalHeapDeadRatio)} must be in range [0, 1]");
         }
-        if(BackpressureRegionsPerMutator < 0 || GCIdleWaitMilliseconds < 0)
+        if(BackpressureRegionsPerMutator < 0 || GCIdleWaitMilliseconds < 0 || DecommitDelayMilliseconds < 0)
         {
-            throw new ArgumentException($"{nameof(BackpressureRegionsPerMutator)} and {nameof(GCIdleWaitMilliseconds)} must not be negative");
+            throw new ArgumentException($"{nameof(BackpressureRegionsPerMutator)}, {nameof(GCIdleWaitMilliseconds)} and " +
+                $"{nameof(DecommitDelayMilliseconds)} must not be negative");
         }
     }
 }

@@ -41,6 +41,10 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 - Мертві байти глобальної купи рахують мутатори: `DeleteObject(self, handle)` додає довжину до `HardwareThread.globalHeapDeadBytes`
   (без атомарних операцій), `CollectGlobalHeap` — до вилучених; `GarbageCollector.GlobalHeapDeadBytes` — різниця. Обходу купи немає.
 - Пам'ять виділяється через `Imports/VirtualMemory` (Windows: `VirtualAlloc`; інші ОС: `NativeMemory.AlignedAlloc`).
+- Нижній простір лише резервується; commit — при рості купи в проміжок, і лише в межах інтервалу «можливо незакомічено»
+  (`LowerAddressSpace.TakeUncommitted`/`MarkUncommitted`, під lock'ом купи алокацій): commit на кожному рості коштував 15–20% темпу.
+  GC знімає commit з тіл регіонів, вільних довше за `GCConfig.DecommitDelayMilliseconds` (стан `Decommitted`, заголовок лишається),
+  і з частини проміжку, що пробула вільною всю затримку (`DecommitFreeSpace`). Режим `--measure decommit`.
 - Розміри й кількість мутаторів — у `GCConfig`; запуск/зупинка — `Runtime.Init(config)` / `Runtime.Shutdown()`.
   GC-потік — `GCThread` (`Runtime.StartGCThread()`); у Debug методи `GarbageCollector` перевіряють, що їх
   викликає лише один потік (перший, що викликав GC після `Init`).
@@ -56,7 +60,7 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 
 - `bench/HandleGC.Bench` — ціна доступу (Direct / Handle / HandleCached / Acquire) на списку, дереві, хеш-таблиці.
   BenchmarkDotNet — `0.16.0-preview`: 0.15.x не знає net11.0.
-- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|all [--threads N] [--step-seconds S]` — довгі прогони,
+- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|all [--threads N] [--step-seconds S]` — довгі прогони,
   друкують Markdown-таблиці. Мутаторів за замовчуванням — половина логічних процесорів: інакше ОС витісняє мутатори
   й safepoint'и чекають цілий квант.
 - Результати — у `docs/results/YYYY-MM-DD-<машина>.md`, з описом заліза. Перші (`2026-12-06-aspire-a515-57.md`): handle коштує

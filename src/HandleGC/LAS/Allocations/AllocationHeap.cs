@@ -1,4 +1,5 @@
 ﻿using HandleGC.UAS;
+using HandleGC.Imports;
 using HandleGC.LAS.GarbageCollection;
 using System.Runtime.CompilerServices;
 
@@ -10,7 +11,10 @@ namespace HandleGC.LAS.Allocations;
 /// <remarks>
 /// Regions are placed down from the end of the lower address space. Region with index 1 is the highest one,
 /// region with index <see cref="PageCount"/> is the edge region (the lowest one, next to the free space).
-/// <see cref="Globals.allocationHeapSize"/> is changed only under <see cref="Globals.allocationHeapLock"/>
+/// <see cref="Globals.allocationHeapSize"/> is changed only under <see cref="Globals.allocationHeapLock"/>.
+/// Inside the heap every page is committed except the body of a <see cref="AllocationRegionState.Decommitted"/> region.
+/// The header page of a region is never decommitted while it is in the heap: mutators with a stale region count read
+/// headers of any region (see <see cref="LowerAddressSpace.Init"/> for the commit rules)
 /// </remarks>
 internal static unsafe class AllocationHeap
 {
@@ -106,11 +110,74 @@ internal static unsafe class AllocationHeap
     }
 
     /// <summary>
-    /// One attempt to take a region: free region first, then growth of the heap
+    /// Part of the region that may be decommitted: everything after the page with the header
+    /// </summary>
+    private static byte* GetBody(AllocationRegionHeader* header, out ulong size)
+    {
+        size = AllocationRegionSize - LowerAddressSpace.MemoryPageSize;
+        return (byte*)header + LowerAddressSpace.MemoryPageSize;
+    }
+
+    /// <summary>
+    /// Returns the pages of a region to the OS, except the header page. The caller owns the region (state Active)
+    /// </summary>
+    internal static void DecommitBody(AllocationRegionHeader* header)
+    {
+        byte* address = GetBody(header, out ulong size);
+        if(size != 0)
+        {
+            VirtualMemory.Decommit(address, size);
+        }
+    }
+
+    /// <summary>
+    /// Commits the pages decommitted by <see cref="DecommitBody"/>. The caller owns the region (state Active)
+    /// </summary>
+    /// <exception cref="OutOfMemoryException">Throws if the system cannot commit the memory</exception>
+    internal static void CommitBody(AllocationRegionHeader* header)
+    {
+        byte* address = GetBody(header, out ulong size);
+        if(size != 0)
+        {
+            VirtualMemory.Commit(address, size);
+        }
+    }
+
+    /// <summary>
+    /// One attempt to take a region: a free region first, then a decommitted one, then growth of the heap
     /// </summary>
     /// <param name="reserve">Growth is refused if free space after it would be below this value</param>
     /// <param name="region">Taken region</param>
+    /// <remarks>
+    /// A decommitted region is preferred to growth: growth takes the free space that the GC needs to evacuate regions
+    /// </remarks>
     private static bool TryTakeRegion(ulong reserve, out AllocationRegion region)
+    {
+        if(TryTakeRegionInState(AllocationRegionState.Free, out region))
+        {
+            return true;
+        }
+        if(TryTakeRegionInState(AllocationRegionState.Decommitted, out region))
+        {
+            try
+            {
+                CommitBody(region.regionHeader);
+            }
+            catch(OutOfMemoryException)
+            {
+                AllocationRegionHeader.WriteState(region.regionHeader, AllocationRegionState.Decommitted);
+                throw;
+            }
+            GCStatistics.AddRegionRecommitted();
+            return true;
+        }
+        return TryGrow(reserve, out region);
+    }
+
+    /// <summary>
+    /// Takes the first region in the state, from the far end of the heap
+    /// </summary>
+    private static bool TryTakeRegionInState(AllocationRegionState state, out AllocationRegion region)
     {
         for(ulong index = 1, pageCount = PageCount; index <= pageCount; index++)
         {
@@ -118,18 +185,28 @@ internal static unsafe class AllocationHeap
             //"pageCount" may be stale if the GC returned edge regions meanwhile. That is safe: the GC claims a region
             //(Free -> Active) before returning it, and does not reuse its memory until every mutator reaches a safe point
             AllocationRegionHeader* header = GetRegion(index);
-            if(AllocationRegionHeader.ReadState(header) is not AllocationRegionState.Free)
+            if(AllocationRegionHeader.ReadState(header) != state)
             {
                 continue;
             }
-            if(Interlocked.CompareExchange(ref header->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is AllocationRegionState.Free)
+            if(Interlocked.CompareExchange(ref header->regionState, AllocationRegionState.Active, state) == state)
             {
                 //"allocatedSize" was reset before the region was published as free
                 region = new AllocationRegion(header);
                 return true;
             }
         }
+        region = default;
+        return false;
+    }
 
+    /// <summary>
+    /// Grows the heap by one region into the free space
+    /// </summary>
+    /// <param name="reserve">Growth is refused if free space after it would be below this value</param>
+    /// <param name="region">New region</param>
+    private static bool TryGrow(ulong reserve, out AllocationRegion region)
+    {
         //Other threads can also try to allocate new region, so we using lock to ensure single access
         EnterLock();
 
@@ -143,9 +220,21 @@ internal static unsafe class AllocationHeap
         }
 
         //Initialize the header before publishing the new heap size. Otherwise another thread could find the region
-        //in the search loop while its zeroed state still reads "Free", and two threads would get the same region
+        //in the search loop while its zeroed state still reads "Free", and two threads would get the same region.
+        //The free space may be decommitted: commit its uncommitted part first. Usually there is none
         ulong newHeapSize = UpperAddressSpace.Globals->allocationHeapSize + AllocationRegionSize;
         AllocationRegionHeader* newHeader = (AllocationRegionHeader*)(LowerAddressSpace.EndAddress - newHeapSize);
+        LowerAddressSpace.TakeUncommitted((byte*)newHeader, (byte*)newHeader + AllocationRegionSize, out byte* commitStart, out byte* commitEnd);
+        try
+        {
+            LowerAddressSpace.Commit(commitStart, commitEnd);
+        }
+        catch(OutOfMemoryException)
+        {
+            LowerAddressSpace.MarkUncommitted(commitStart, commitEnd);
+            ExitLock();
+            throw;
+        }
         newHeader->allocatedSize = AllocationRegionHeader.Size;
         AllocationRegionHeader.WriteState(newHeader, AllocationRegionState.Active);
         Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, newHeapSize);
@@ -180,18 +269,23 @@ internal static unsafe class AllocationHeap
             //The claimed header stays "Active" outside of the heap: a stale reader skips it,
             //and growing the heap initializes it again
             AllocationRegionHeader* edge = (AllocationRegionHeader*)(LowerAddressSpace.EndAddress - heapSize);
-            if(Interlocked.CompareExchange(ref edge->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is not AllocationRegionState.Free)
+            AllocationRegionState state = AllocationRegionHeader.ReadState(edge);
+            if(state is not (AllocationRegionState.Free or AllocationRegionState.Decommitted) ||
+                Interlocked.CompareExchange(ref edge->regionState, AllocationRegionState.Active, state) != state)
             {
                 break;
+            }
+
+            //The body of a decommitted region becomes uncommitted free space
+            if(state == AllocationRegionState.Decommitted)
+            {
+                LowerAddressSpace.MarkUncommitted((byte*)edge, (byte*)edge + AllocationRegionSize);
             }
             Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, heapSize - AllocationRegionSize);
             GCStatistics.AddEdgeRegionsReturned(1);
             returned = true;
         }
         ExitLock();
-
-        //TODO: decommit returned regions (VirtualMemory.Decommit). Needs a commit when either heap grows into this memory,
-        //and a way for a stale reader of the region count not to touch decommitted pages
         return returned;
     }
 

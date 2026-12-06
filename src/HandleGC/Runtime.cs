@@ -54,6 +54,7 @@ internal static unsafe class Runtime
         try
         {
             AllocationHeap.Init(config);
+            GarbageCollector.Init(config);
             LowerAddressSpace.Init(config);
             UpperAddressSpace.Init(config);
         }

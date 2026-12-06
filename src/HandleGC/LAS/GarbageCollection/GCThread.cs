@@ -132,6 +132,8 @@ internal static class GCThread
     {
         long time = Stopwatch.GetTimestamp();
         bool reserved = GarbageCollector.CollectAllocationHeap();
+        GarbageCollector.DecommitFreeRegions(config);
+        GarbageCollector.DecommitFreeSpace(config);
         time = GCStatistics.AddPhase(GCPhase.AllocationHeap, time);
         GarbageCollector.CollectHandleTable();
         time = GCStatistics.AddPhase(GCPhase.HandleTable, time);

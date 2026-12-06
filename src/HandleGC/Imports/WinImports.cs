@@ -37,6 +37,33 @@ internal static unsafe partial class WinImports
     }
 
     /// <summary>
+    /// Reserves an address range without committing it
+    /// </summary>
+    /// <param name="size">Size in bytes</param>
+    /// <returns>Address of the range</returns>
+    /// <exception cref="InvalidOperationException">Throws if VirtualAlloc failed</exception>
+    internal static byte* Reserve(ulong size)
+    {
+        nint address = VirtualAlloc(0, (nuint)size, MEM_RESERVE, PAGE_READWRITE);
+        if(address == 0)
+        {
+            throw new InvalidOperationException($"VirtualAlloc(MEM_RESERVE) failed. Win32 error: {Marshal.GetLastPInvokeError()}");
+        }
+        return (byte*)address;
+    }
+
+    /// <summary>
+    /// Commits pages of reserved memory. Pages that were decommitted read as zero
+    /// </summary>
+    /// <param name="address">Start address</param>
+    /// <param name="size">Size in bytes</param>
+    /// <returns>False if the system cannot commit the memory (commit limit reached)</returns>
+    internal static bool Commit(byte* address, ulong size)
+    {
+        return VirtualAlloc((nint)address, (nuint)size, MEM_COMMIT, PAGE_READWRITE) != 0;
+    }
+
+    /// <summary>
     /// Decommits pages of the memory, keeping the address range reserved
     /// </summary>
     /// <param name="address">Start address</param>

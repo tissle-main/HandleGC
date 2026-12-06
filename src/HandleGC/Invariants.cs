@@ -80,9 +80,9 @@ internal static unsafe class Invariants
                 byte* start = (byte*)region + AllocationRegionHeader.Size;
                 aliveObjects += CheckObjects(start, (byte*)region + allocatedSize, $"region {index} ({state})", quiescent, out _);
             }
-            else if(quiescent && state is AllocationRegionState.Free && allocatedSize != AllocationRegionHeader.Size)
+            else if(quiescent && state is AllocationRegionState.Free or AllocationRegionState.Decommitted && allocatedSize != AllocationRegionHeader.Size)
             {
-                Fail($"Free region {index} at {(nuint)region:X} has allocated size {allocatedSize}");
+                Fail($"{state} region {index} at {(nuint)region:X} has allocated size {allocatedSize}");
             }
         }
 

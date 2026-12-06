@@ -120,6 +120,9 @@ internal static unsafe class Measurements
             case "chunks":
                 Chunks();
                 break;
+            case "decommit":
+                Decommit();
+                break;
             case "all":
                 AllocationRate();
                 Latency();
@@ -127,7 +130,7 @@ internal static unsafe class Measurements
                 Memory();
                 break;
             default:
-                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks or all");
+                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks, decommit or all");
                 return 1;
         }
         return 0;
@@ -351,6 +354,56 @@ internal static unsafe class Measurements
                 StopChurn();
                 ReportOutOfMemory();
             }
+        }
+    }
+
+    /// <summary>
+    /// Decommit of free regions: a burst at full speed grows the allocation heap, then a calm load leaves most regions free.
+    /// Compares no decommit, the default delay and an immediate decommit
+    /// </summary>
+    private static void Decommit()
+    {
+        const double fraction = 0.1;
+        const double calmMiB = 64;
+        Console.WriteLine();
+        Console.WriteLine($"### Decommit ({Threads} mutators, live fraction {fraction:P0}: {StepSeconds * 2} s at full speed, then {StepSeconds * 4} s at {calmMiB} MiB/s)");
+        Console.WriteLine();
+        Console.WriteLine("| Decommit delay | Burst, MiB/s | Allocation heap after burst, MiB | Calm, MiB/s | Allocation heap, MiB | Committed in it, MiB | " +
+            "Decommitted regions | Decommits/s (calm) | Recommits/s (calm) | Process private, MiB | Working set, MiB |");
+        Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        foreach(int delay in new[] { int.MaxValue, new GCConfig().DecommitDelayMilliseconds, 0 })
+        {
+            StartChurn(Threads, fraction, LiveObjects / Threads, DefaultMarkBatchBytes, lowerSpaceMiB: 1024, targetMiB: 0, decommitDelayMilliseconds: delay);
+            long burstBytes = TotalBytes();
+            long burstStart = Stopwatch.GetTimestamp();
+            Thread.Sleep(TimeSpan.FromSeconds(StepSeconds * 2));
+            double burstRate = (TotalBytes() - burstBytes) / MiB / Stopwatch.GetElapsedTime(burstStart).TotalSeconds;
+            double burstHeap = Volatile.Read(ref UpperAddressSpace.Globals->allocationHeapSize) / MiB;
+
+            Volatile.Write(ref targetBytesPerSecondPerThread, calmMiB * MiB / Threads);
+            long calmBytes = TotalBytes();
+            long decommits = GCStatistics.RegionsDecommitted;
+            long recommits = GCStatistics.RegionsRecommitted;
+            long calmStart = Stopwatch.GetTimestamp();
+            Thread.Sleep(TimeSpan.FromSeconds(StepSeconds * 4));
+            double calmSeconds = Stopwatch.GetElapsedTime(calmStart).TotalSeconds;
+            double calmRate = (TotalBytes() - calmBytes) / MiB / calmSeconds;
+
+            ulong regions = AllocationHeap.PageCount;
+            int decommitted = 0;
+            for(ulong index = 1; index <= regions; index++)
+            {
+                decommitted += AllocationHeapState(index) is AllocationRegionState.Decommitted ? 1 : 0;
+            }
+            double heap = regions * AllocationHeap.AllocationRegionSize / MiB;
+            double committed = heap - decommitted * (double)(AllocationHeap.AllocationRegionSize - LowerAddressSpace.MemoryPageSize) / MiB;
+            using Process process = Process.GetCurrentProcess();
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"| {(delay == int.MaxValue ? "never" : $"{delay} ms")} | {burstRate:N0} | {burstHeap:N0} | {calmRate:N0} | {heap:N0} | {committed:N0} | " +
+                $"{decommitted:N0} | {(GCStatistics.RegionsDecommitted - decommits) / calmSeconds:N1} | {(GCStatistics.RegionsRecommitted - recommits) / calmSeconds:N1} | " +
+                $"{process.PrivateMemorySize64 / MiB:N0} | {process.WorkingSet64 / MiB:N0} |"));
+            StopChurn();
+            ReportOutOfMemory();
         }
     }
 
@@ -722,7 +775,8 @@ internal static unsafe class Measurements
     /// Starts the runtime, the GC thread and the allocating mutators
     /// </summary>
     /// <param name="targetMiB">Total target rate of all mutators, MiB/s. 0 = no limit. The live set is filled at full speed</param>
-    private static void StartChurn(int threads, double fraction, int liveSlots, int markBatchBytes, int lowerSpaceMiB, double targetMiB = 0)
+    private static void StartChurn(int threads, double fraction, int liveSlots, int markBatchBytes, int lowerSpaceMiB, double targetMiB = 0,
+        int decommitDelayMilliseconds = -1)
     {
         GCConfig config = new()
         {
@@ -730,6 +784,10 @@ internal static unsafe class Measurements
             MarkBatchBytes = markBatchBytes,
             LowerSpaceSize = (ulong)lowerSpaceMiB * 1024 * 1024,
         };
+        if(decommitDelayMilliseconds >= 0)
+        {
+            config.DecommitDelayMilliseconds = decommitDelayMilliseconds;
+        }
         Runtime.Init(config);
         Prepare(threads, fraction, liveSlots, readers: 0, readersChurn: false);
         Volatile.Write(ref targetBytesPerSecondPerThread, targetMiB * MiB / threads);
@@ -788,7 +846,11 @@ internal static unsafe class Measurements
                 }
 
                 ulong* handle = NewObject(hthread, random, index, out uint objectSize);
-                credit -= objectSize;
+                //Without a limit the credit stays untouched: otherwise a later limit would wait for the whole unlimited debt
+                if(rate > 0)
+                {
+                    credit -= objectSize;
+                }
                 int slot = random.Next(slots.Length);
                 if(random.NextDouble() < liveFraction)
                 {

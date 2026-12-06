@@ -67,12 +67,93 @@ internal static unsafe class GarbageCollector
     }
 
     /// <summary>
+    /// Time each region was freed, in <see cref="Stopwatch"/> ticks, by region index. Read and written only by the GC thread
+    /// </summary>
+    private static long[] regionFreedTicks = [];
+
+    /// <summary>
+    /// Prepares the per-region state. Called by <see cref="Runtime.Init"/> after the configuration is applied
+    /// </summary>
+    internal static void Init(GCConfig config)
+    {
+        regionFreedTicks = new long[config.LowerSpaceSize / config.AllocationRegionSize + 1];
+    }
+
+    /// <summary>
+    /// Window of <see cref="DecommitFreeSpace"/>: start time and the part of the lower space that has been free space
+    /// all the time since then. GC thread only
+    /// </summary>
+    private static long freeSpaceWindowStart;
+    private static byte* freeSpaceStableLow;
+    private static byte* freeSpaceStableHigh;
+
+    /// <summary>
     /// Forgets the GC thread and the reclaimed bytes. Called by <see cref="Runtime"/> on initialization and shutdown
     /// </summary>
     internal static void Reset()
     {
         Volatile.Write(ref ownerThreadId, 0);
         Volatile.Write(ref reclaimedDeadBytes, 0);
+        freeSpaceWindowStart = 0;
+    }
+
+    /// <summary>
+    /// Decommits the part of the free space between the heaps that has stayed free for <see cref="GCConfig.DecommitDelayMilliseconds"/>
+    /// </summary>
+    /// <returns>True if a decommit was made</returns>
+    /// <remarks>
+    /// Regions returned from the edge and the tail of the compacted global heap are not decommitted at once: under a steady
+    /// load they are taken again within milliseconds, and a commit costs a page fault per page on the next use.
+    /// The GC watches the free space every cycle and keeps the intersection of what it saw. After the delay that part is
+    /// decommitted under the allocation heap lock, so no heap grows into it meanwhile; growth commits the memory again.
+    /// Header pages of returned regions are decommitted too: every return is followed by a safe point wait
+    /// (<see cref="CollectAllocationRegion"/>), so no mutator reads them with a stale region count any more
+    /// </remarks>
+    internal static bool DecommitFreeSpace(GCConfig config)
+    {
+        CheckGCThread();
+        if(config.DecommitDelayMilliseconds == int.MaxValue)
+        {
+            return false;
+        }
+
+        //Only the GC changes the top of the global heap; the allocation heap may grow meanwhile, which only narrows the gap
+        byte* low = GlobalHeap.TopAddress;
+        byte* high = LowerAddressSpace.EndAddress - Volatile.Read(ref UpperAddressSpace.Globals->allocationHeapSize);
+        long now = Stopwatch.GetTimestamp();
+        if(freeSpaceWindowStart == 0)
+        {
+            StartFreeSpaceWindow(now, low, high);
+            return false;
+        }
+        freeSpaceStableLow = (byte*)Math.Max((nuint)freeSpaceStableLow, (nuint)low);
+        freeSpaceStableHigh = (byte*)Math.Min((nuint)freeSpaceStableHigh, (nuint)high);
+        if(now - freeSpaceWindowStart < config.DecommitDelayMilliseconds * Stopwatch.Frequency / 1000)
+        {
+            return false;
+        }
+
+        bool decommitted = false;
+        AllocationHeap.EnterLock();
+        low = GlobalHeap.TopAddress;
+        high = LowerAddressSpace.EndAddress - UpperAddressSpace.Globals->allocationHeapSize;
+        byte* start = (byte*)Math.Max((nuint)freeSpaceStableLow, (nuint)low);
+        byte* end = (byte*)Math.Min((nuint)freeSpaceStableHigh, (nuint)high);
+        if(end > start)
+        {
+            LowerAddressSpace.DecommitFreeSpace(start, end);
+            decommitted = true;
+        }
+        AllocationHeap.ExitLock();
+        StartFreeSpaceWindow(now, low, high);
+        return decommitted;
+    }
+
+    private static void StartFreeSpaceWindow(long now, byte* low, byte* high)
+    {
+        freeSpaceWindowStart = now;
+        freeSpaceStableLow = low;
+        freeSpaceStableHigh = high;
     }
 
     /// <summary>
@@ -172,7 +253,24 @@ internal static unsafe class GarbageCollector
         }
         byte* reservationAddress = GlobalHeap.TopAddress;
         Volatile.Write(ref globals->globalHeapSize, globals->globalHeapSize + liveBytes);
+        LowerAddressSpace.TakeUncommitted(reservationAddress, reservationAddress + liveBytes, out byte* commitStart, out byte* commitEnd);
         AllocationHeap.ExitLock();
+
+        //The reservation is in the free space, which may be decommitted. It belongs to the GC now: commit outside of the lock.
+        //Only the GC decommits free space, so nobody marks the taken part uncommitted again meanwhile
+        try
+        {
+            LowerAddressSpace.Commit(commitStart, commitEnd);
+        }
+        catch(OutOfMemoryException)
+        {
+            //Only the GC grows the global heap, so the reservation is still at the top
+            AllocationHeap.EnterLock();
+            LowerAddressSpace.MarkUncommitted(commitStart, commitEnd);
+            Volatile.Write(ref globals->globalHeapSize, globals->globalHeapSize - liveBytes);
+            AllocationHeap.ExitLock();
+            return false;
+        }
 
         byte* allocationAddress = reservationAddress;
         bool pendingDeletion = false;
@@ -209,6 +307,7 @@ internal static unsafe class GarbageCollector
         WaitForPendingDeletion(ref pendingDeletion);
 
         //Mark region as free. "allocatedSize" first: a mutator that takes the region with CAS reads it right after
+        regionFreedTicks[GetRegionIndex(allocationRegion)] = Stopwatch.GetTimestamp();
         allocationRegion->allocatedSize = AllocationRegionHeader.Size;
         AllocationRegionHeader.WriteState(allocationRegion, AllocationRegionState.Free);
         Interlocked.Increment(ref reclaimCount);
@@ -220,6 +319,49 @@ internal static unsafe class GarbageCollector
             UpperAddressSpace.Globals->WaitForSafePoints();
         }
         return true;
+    }
+
+    private static ulong GetRegionIndex(AllocationRegionHeader* header)
+    {
+        return (ulong)(LowerAddressSpace.EndAddress - (byte*)header) / AllocationHeap.AllocationRegionSize;
+    }
+
+    /// <summary>
+    /// Decommits the regions that have stayed free for <see cref="GCConfig.DecommitDelayMilliseconds"/>
+    /// </summary>
+    /// <returns>Count of decommitted regions</returns>
+    /// <remarks>
+    /// A free region in the middle of the heap cannot go back to the free space between the heaps, but its pages can go
+    /// back to the OS. The GC claims the region (Free -> Active) like <see cref="AllocationHeap.ReturnEdgeRegions"/>,
+    /// so no mutator takes it meanwhile, then publishes it as <see cref="AllocationRegionState.Decommitted"/>.
+    /// No safe point wait is needed: a free region holds no objects, and the header page stays committed
+    /// </remarks>
+    internal static int DecommitFreeRegions(GCConfig config)
+    {
+        CheckGCThread();
+        if(config.DecommitDelayMilliseconds == int.MaxValue)
+        {
+            return 0;
+        }
+        long freedBefore = Stopwatch.GetTimestamp() - config.DecommitDelayMilliseconds * Stopwatch.Frequency / 1000;
+        int decommitted = 0;
+        for(ulong index = 1, pageCount = AllocationHeap.PageCount; index <= pageCount; index++)
+        {
+            AllocationRegionHeader* header = AllocationHeap.GetRegion(index);
+            if(AllocationRegionHeader.ReadState(header) is not AllocationRegionState.Free || regionFreedTicks[index] > freedBefore)
+            {
+                continue;
+            }
+            if(Interlocked.CompareExchange(ref header->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is not AllocationRegionState.Free)
+            {
+                continue;
+            }
+            AllocationHeap.DecommitBody(header);
+            AllocationRegionHeader.WriteState(header, AllocationRegionState.Decommitted);
+            GCStatistics.AddRegionDecommitted();
+            decommitted++;
+        }
+        return decommitted;
     }
 
     /// <summary>

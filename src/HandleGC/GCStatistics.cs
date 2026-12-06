@@ -61,6 +61,8 @@ internal static class GCStatistics
     private static long regionReservationFailures;
     private static long edgeRegionsReturned;
     private static long chunkReservations;
+    private static long regionsDecommitted;
+    private static long regionsRecommitted;
     private static long chunkReservationTicks;
     private static long reservedFreeHandles;
 
@@ -148,6 +150,8 @@ internal static class GCStatistics
         Interlocked.Exchange(ref backpressureWaitTicks, 0);
         Interlocked.Exchange(ref handleTableWaits, 0);
         Interlocked.Exchange(ref chunkReservations, 0);
+        Interlocked.Exchange(ref regionsDecommitted, 0);
+        Interlocked.Exchange(ref regionsRecommitted, 0);
         Interlocked.Exchange(ref chunkReservationTicks, 0);
         Interlocked.Exchange(ref reservedFreeHandles, 0);
         Volatile.Write(ref regionsFreed, 0);
@@ -243,6 +247,32 @@ internal static class GCStatistics
     internal static void AddEdgeRegionsReturned(long count)
     {
         Volatile.Write(ref edgeRegionsReturned, edgeRegionsReturned + count);
+    }
+
+    /// <summary>
+    /// Count of free regions decommitted by the GC
+    /// </summary>
+    internal static long RegionsDecommitted => Interlocked.Read(ref regionsDecommitted);
+
+    /// <summary>
+    /// Count of decommitted regions committed again: taken by a mutator or returned from the edge of the heap
+    /// </summary>
+    internal static long RegionsRecommitted => Interlocked.Read(ref regionsRecommitted);
+
+    /// <summary>
+    /// Records a decommitted region. GC thread only
+    /// </summary>
+    internal static void AddRegionDecommitted()
+    {
+        Volatile.Write(ref regionsDecommitted, regionsDecommitted + 1);
+    }
+
+    /// <summary>
+    /// Records a region committed again. Thread-safe
+    /// </summary>
+    internal static void AddRegionRecommitted()
+    {
+        Interlocked.Increment(ref regionsRecommitted);
     }
 
     /// <summary>
