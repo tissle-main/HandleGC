@@ -59,6 +59,27 @@ public sealed unsafe class ObjectAccessorTests : IDisposable
     }
 
     [Fact]
+    public void Acquire_UsageCountAtMaximum_WaitsInsteadOfOverflowing()
+    {
+        //Counter is full: an increment would carry into "GCLocked". The mutator must wait until a user leaves
+        *handle = (ulong)objectA | RS | Handle.MaxUsageCount * Handle.UsageOne;
+        sharedHandle = handle;
+        actionCount = 0;
+        Thread mutator = new(() => ObjectAccessor.AcquireObject(handle, &CheckNotCopying));
+        mutator.Start();
+
+        Assert.False(mutator.Join(200));
+        Assert.False(Handle.GetGCLocked(Volatile.Read(ref *handle)));
+        Assert.Equal(0, Interlocked.Read(ref actionCount));
+
+        //One user leaves: the waiting mutator gets in and out
+        HandleOps.DecrementUsage(handle);
+        Assert.True(mutator.Join(5000));
+        Assert.Equal(1, Interlocked.Read(ref actionCount));
+        Assert.Equal((ulong)objectA | RS | (Handle.MaxUsageCount - 1) * Handle.UsageOne, *handle);
+    }
+
+    [Fact]
     public void Delete_ZeroesHandleAndMarksDead()
     {
         ((ObjectHeader*)objectA)->Alive = true;

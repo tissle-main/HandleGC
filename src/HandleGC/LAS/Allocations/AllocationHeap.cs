@@ -63,9 +63,12 @@ internal static unsafe class AllocationHeap
     /// <param name="self">
     /// Hardware thread of the calling mutator, or null if the caller must not wait. Backpressure: when free space is below
     /// <see cref="GCConfig.BackpressureRegionsPerMutator"/> regions per mutator, the mutator wakes the GC and waits parked
-    /// for a full GC cycle. Taking a region is therefore a safe point: the caller must hold no raw object addresses
+    /// for a full GC cycle. It keeps waiting while cycles reclaim memory: what one cycle frees may be taken by other mutators.
+    /// Taking a region is therefore a safe point: the caller must hold no raw object addresses
     /// </param>
-    /// <param name="success">Contains true if region was reserved successfully. False only if after a full GC cycle there is still no space</param>
+    /// <param name="success">
+    /// Contains true if region was reserved successfully. False only if there is no space and a full GC cycle reclaimed nothing
+    /// </param>
     /// <returns>Active region owned by the caller</returns>
     /// <remarks>
     /// Method is thread-safe
@@ -76,21 +79,27 @@ internal static unsafe class AllocationHeap
         ulong threshold = (ulong)config.BackpressureRegionsPerMutator * (ulong)config.MutatorThreadCount * AllocationRegionSize;
         bool canWait = self is not null;
         bool waited = false;
+        long reclaimMark = 0;
         while(true)
         {
-            if(TryTakeRegion(threshold, ignoreThreshold: waited || !canWait || !GCThread.IsRunning, out AllocationRegion region))
+            //Space that must stay free after the growth. Before waiting: the backpressure threshold. After a GC cycle: one region,
+            //the evacuation reserve. With it the GC can always move the alive objects of at least one retired region,
+            //so every cycle can reclaim something while there is garbage. Without a GC thread nobody evacuates: all space is used
+            ulong reserve = !canWait || !GCThread.IsRunning ? 0 : waited ? AllocationRegionSize : threshold;
+            if(TryTakeRegion(reserve, out AllocationRegion region))
             {
                 success = true;
                 return region;
             }
-            if(waited || !canWait || !GCThread.IsRunning)
+            if(!canWait || !GCThread.IsRunning || (waited && GarbageCollector.ReclaimCount == reclaimMark))
             {
-                //Either a full GC cycle did not free enough space, or nobody can free it
+                //Either a full GC cycle reclaimed nothing, or nobody can reclaim memory
                 success = false;
                 return default;
             }
 
             //Leave the rest of the space to the GC and wait for a cycle. Then search again with a fresh region count
+            reclaimMark = GarbageCollector.ReclaimCount;
             WaitForGCCycle(self);
             waited = true;
         }
@@ -115,10 +124,9 @@ internal static unsafe class AllocationHeap
     /// <summary>
     /// One attempt to take a region: free region first, then growth of the heap
     /// </summary>
-    /// <param name="threshold">Growth is refused if free space after it would be below this value</param>
-    /// <param name="ignoreThreshold">Grow while there is space for one region</param>
+    /// <param name="reserve">Growth is refused if free space after it would be below this value</param>
     /// <param name="region">Taken region</param>
-    private static bool TryTakeRegion(ulong threshold, bool ignoreThreshold, out AllocationRegion region)
+    private static bool TryTakeRegion(ulong reserve, out AllocationRegion region)
     {
         for(ulong index = 1, pageCount = PageCount; index <= pageCount; index++)
         {
@@ -143,7 +151,7 @@ internal static unsafe class AllocationHeap
 
         //Allocate new region. The global heap grows only under the same lock (GC reservation), so the check is exact
         ulong freeSpace = LowerAddressSpace.FreeSpace;
-        if(freeSpace < AllocationRegionSize || (!ignoreThreshold && freeSpace - AllocationRegionSize < threshold))
+        if(freeSpace < AllocationRegionSize || freeSpace - AllocationRegionSize < reserve)
         {
             ExitLock();
             region = default;

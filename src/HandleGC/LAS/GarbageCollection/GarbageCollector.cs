@@ -17,6 +17,16 @@ internal static unsafe class GarbageCollector
     private static int ownerThreadId;
 
     /// <summary>
+    /// Count of reclaim events: a region freed or the global heap shrunk
+    /// </summary>
+    private static long reclaimCount;
+
+    /// <summary>
+    /// Grows each time the GC gives memory back. Backpressure waits for more cycles while it grows
+    /// </summary>
+    internal static long ReclaimCount => Interlocked.Read(ref reclaimCount);
+
+    /// <summary>
     /// Forgets the GC thread. Called by <see cref="Runtime"/> on initialization and shutdown
     /// </summary>
     internal static void ResetOwner()
@@ -83,7 +93,12 @@ internal static unsafe class GarbageCollector
         WaitForPendingDeletion(ref pendingDeletion);
 
         //Only the GC thread writes the size. Shrinking only adds free space, so mutators may read a stale bigger value
-        Volatile.Write(ref UpperAddressSpace.Globals->globalHeapSize, (ulong)(allocationAddress - LowerAddressSpace.StartAddress));
+        ulong newSize = (ulong)(allocationAddress - LowerAddressSpace.StartAddress);
+        if(newSize < Volatile.Read(ref UpperAddressSpace.Globals->globalHeapSize))
+        {
+            Interlocked.Increment(ref reclaimCount);
+        }
+        Volatile.Write(ref UpperAddressSpace.Globals->globalHeapSize, newSize);
     }
 
     /// <summary>
@@ -151,6 +166,7 @@ internal static unsafe class GarbageCollector
         //Mark region as free. "allocatedSize" first: a mutator that takes the region with CAS reads it right after
         allocationRegion->allocatedSize = AllocationRegionHeader.Size;
         AllocationRegionHeader.WriteState(allocationRegion, AllocationRegionState.Free);
+        Interlocked.Increment(ref reclaimCount);
 
         //Return free regions from the edge of the heap
         if(AllocationHeap.ReturnEdgeRegions())

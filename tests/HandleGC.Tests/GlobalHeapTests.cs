@@ -161,6 +161,7 @@ public sealed unsafe class GlobalHeapTests : IDisposable
         const int liveObjects = 1500;
         const int allocationsPerThread = 120_000;
         int outOfMemory = 0;
+        string? outOfMemoryState = null;
         int invariantViolations = 0;
         tagMismatches = 0;
         nint[][] liveHandles = new nint[config.MutatorThreadCount][];
@@ -168,6 +169,8 @@ public sealed unsafe class GlobalHeapTests : IDisposable
         int threadIndex = -1;
         using CountdownEvent finished = new(config.MutatorThreadCount);
 
+        //GC first: mutators that run out of space before it starts have nobody to wait for
+        Runtime.StartGCThread();
         Globals->RunAll(hthread =>
         {
             int index = Interlocked.Increment(ref threadIndex);
@@ -195,16 +198,30 @@ public sealed unsafe class GlobalHeapTests : IDisposable
                     HardwareThread.SafePoint(hthread);
                 }
             }
-            catch(OutOfMemoryException)
+            catch(OutOfMemoryException exception)
             {
-                Interlocked.Increment(ref outOfMemory);
+                if(Interlocked.Increment(ref outOfMemory) == 1)
+                {
+                    int retired = 0, free = 0, active = 0;
+                    for(ulong region = 1; region <= AllocationHeap.PageCount; region++)
+                    {
+                        switch(AllocationHeap.GetRegion(region)->regionState)
+                        {
+                            case AllocationRegionState.Retired: retired++; break;
+                            case AllocationRegionState.Free: free++; break;
+                            default: active++; break;
+                        }
+                    }
+                    outOfMemoryState = $"{exception.Message}; global heap {Globals->globalHeapSize}, allocation heap {Globals->allocationHeapSize}, " +
+                        $"free space {LowerAddressSpace.FreeSpace}, regions: retired {retired}, free {free}, active {active}, " +
+                        $"GC cycles {GCThread.CompletedCycles}, reclaims {GarbageCollector.ReclaimCount}, GC running {GCThread.IsRunning}";
+                }
             }
             finally
             {
                 finished.Signal();
             }
         });
-        Runtime.StartGCThread();
 
         //Checker: both heaps grow only under the allocation lock, so under the lock the sizes are consistent
         bool stopChecker = false;
@@ -231,7 +248,7 @@ public sealed unsafe class GlobalHeapTests : IDisposable
         checker.Join();
         Runtime.StopGCThread();
 
-        Assert.Equal(0, outOfMemory);
+        Assert.True(outOfMemory == 0, $"{outOfMemory} mutators got OOM: {outOfMemoryState}");
         Assert.Equal(0, invariantViolations);
         Assert.Equal(0, tagMismatches);
         Assert.True(GCThread.CompletedCycles > 0);

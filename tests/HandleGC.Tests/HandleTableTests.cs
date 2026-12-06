@@ -218,6 +218,8 @@ public sealed unsafe class HandleTableTests : IDisposable
         int threadIndex = -1;
         using CountdownEvent finished = new(config.MutatorThreadCount);
 
+        //GC first: mutators that run out of space before it starts have nobody to wait for
+        Runtime.StartGCThread();
         Globals->RunAll(hthread =>
         {
             int index = Interlocked.Increment(ref threadIndex);
@@ -256,7 +258,6 @@ public sealed unsafe class HandleTableTests : IDisposable
                 finished.Signal();
             }
         });
-        Runtime.StartGCThread();
         Assert.True(finished.Wait(TimeSpan.FromMinutes(3)));
         Runtime.StopGCThread();
 

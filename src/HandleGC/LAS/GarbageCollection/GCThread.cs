@@ -19,7 +19,8 @@ internal static class GCThread
     private static bool running;
 
     /// <summary>
-    /// True while the GC thread loop is running
+    /// True from <see cref="Runtime.StartGCThread"/> until the loop exits. Set before the thread starts:
+    /// a mutator that requests a cycle before the loop begins must wait for it, not fail
     /// </summary>
     internal static bool IsRunning => Volatile.Read(ref running);
 
@@ -39,6 +40,7 @@ internal static class GCThread
     internal static void Reset()
     {
         requestEvent.Reset();
+        Volatile.Write(ref running, false);
         Interlocked.Exchange(ref startedCycles, 0);
         Interlocked.Exchange(ref completedCycles, 0);
         Interlocked.Exchange(ref globalHeapCollections, 0);
@@ -51,7 +53,6 @@ internal static class GCThread
     {
         GarbageCollector.CheckGCThread();
         GCConfig config = Runtime.Config!;
-        Volatile.Write(ref running, true);
         try
         {
             while(!Runtime.GCStopRequested)
@@ -60,6 +61,10 @@ internal static class GCThread
                 requestEvent.Reset();
                 Interlocked.Increment(ref startedCycles);
                 RunCycle(config);
+#if DEBUG
+                //Between collections: no handle has flags, the GC-owned layout is consistent
+                Invariants.Check(quiescent: false);
+#endif
                 Interlocked.Increment(ref completedCycles);
                 requestEvent.Wait(config.GCIdleWaitMilliseconds);
             }
@@ -68,6 +73,14 @@ internal static class GCThread
         {
             Volatile.Write(ref running, false);
         }
+    }
+
+    /// <summary>
+    /// Marks the GC thread as running. Called by <see cref="Runtime.StartGCThread"/> before the thread starts
+    /// </summary>
+    internal static void MarkStarted()
+    {
+        Volatile.Write(ref running, true);
     }
 
     /// <summary>

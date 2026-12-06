@@ -98,6 +98,10 @@ internal static unsafe class Runtime
     /// <summary>
     /// Starts the single GC thread (<see cref="GCThread"/>)
     /// </summary>
+    /// <remarks>
+    /// Start it before the mutators: without a running GC thread a mutator that runs out of space does not wait
+    /// for a collection and gets <see cref="OutOfMemoryException"/>
+    /// </remarks>
     /// <exception cref="InvalidOperationException">Throws if GC thread is already started</exception>
     internal static void StartGCThread()
     {
@@ -112,6 +116,7 @@ internal static unsafe class Runtime
             IsBackground = true,
             Name = "HandleGC GC"
         };
+        GCThread.MarkStarted();
         gcThread.Start();
     }
 
@@ -129,12 +134,7 @@ internal static unsafe class Runtime
         //It does not depend on mutators to finish: exited mutator threads are parked
         StopGCThread();
 
-        Volatile.Write(ref mutatorStopRequested, true);
-        foreach(Thread thread in mutatorThreads)
-        {
-            thread.Join();
-        }
-        mutatorThreads.Clear();
+        StopMutatorThreads();
 
         UpperAddressSpace.Release();
         LowerAddressSpace.Release();
@@ -151,6 +151,19 @@ internal static unsafe class Runtime
         Volatile.Write(ref gcStopRequested, true);
         gcThread?.Join();
         gcThread = null;
+    }
+
+    /// <summary>
+    /// Stops the mutator threads and waits for them. Memory stays available, so the heap can be inspected
+    /// </summary>
+    internal static void StopMutatorThreads()
+    {
+        Volatile.Write(ref mutatorStopRequested, true);
+        foreach(Thread thread in mutatorThreads)
+        {
+            thread.Join();
+        }
+        mutatorThreads.Clear();
     }
 
     private static void EnsureInitialized()
