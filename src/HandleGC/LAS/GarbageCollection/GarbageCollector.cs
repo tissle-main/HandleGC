@@ -89,29 +89,16 @@ internal static unsafe class GarbageCollector
         //Region memory is reused after this point
         WaitForPendingDeletion(ref pendingDeletion);
 
-        //Mark region as free
-        allocationRegion->regionState = AllocationRegionState.Free;
+        //Mark region as free. "allocatedSize" first: a mutator that takes the region with CAS reads it right after
         allocationRegion->allocatedSize = AllocationRegionHeader.Size;
-        if(LowerAddressSpace.EndAddress - AllocationHeap.PageCount * AllocationHeap.AllocationRegionSize != allocationRegion)
-        {
-            //If region is not the last in the heap, do nothing
-            return;
-        }
+        AllocationRegionHeader.WriteState(allocationRegion, AllocationRegionState.Free);
 
-        //If region is the last in the heap, remove it with the lock
-        WaitLock: while(UpperAddressSpace.Globals->allocationHeapLock)
+        //Return free regions from the edge of the heap
+        if(AllocationHeap.ReturnEdgeRegions())
         {
-            Thread.SpinWait(100);
+            //Mutators with a stale region count may still read headers of the returned regions
+            UpperAddressSpace.Globals->WaitForSafePoints();
         }
-        if(Interlocked.CompareExchange(ref UpperAddressSpace.Globals->allocationHeapLock, true, false))
-        {
-            goto WaitLock;
-        }      
-        if(LowerAddressSpace.EndAddress - AllocationHeap.PageCount * AllocationHeap.AllocationRegionSize == allocationRegion)
-        {
-            UpperAddressSpace.Globals->allocationHeapSize -= AllocationHeap.AllocationRegionSize;
-        }
-        UpperAddressSpace.Globals->allocationHeapLock = false;
     }
 
     /// <summary>
@@ -119,11 +106,11 @@ internal static unsafe class GarbageCollector
     /// </summary>
     internal static void CollectAllocationHeap()
     {
-        byte* endAddress = LowerAddressSpace.EndAddress;
-        for(ulong pageIndex = 1, pageCount = AllocationHeap.PageCount; pageIndex <= pageCount; pageIndex++)
+        for(ulong pageIndex = 1; pageIndex <= AllocationHeap.PageCount; pageIndex++)
         {
-            AllocationRegionHeader* header = (AllocationRegionHeader*)(endAddress - pageIndex * AllocationHeap.AllocationRegionSize);
-            if(header->regionState is AllocationRegionState.Retired)
+            //Acquire: objects and "allocatedSize" written before retiring are visible after reading the state
+            AllocationRegionHeader* header = AllocationHeap.GetRegion(pageIndex);
+            if(AllocationRegionHeader.ReadState(header) is AllocationRegionState.Retired)
             {
                 CollectAllocationRegion(header);
             }

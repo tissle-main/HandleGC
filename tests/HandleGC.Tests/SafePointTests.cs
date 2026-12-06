@@ -164,7 +164,8 @@ public sealed unsafe class SafePointTests : IDisposable
         ulong epochBefore = Globals->epoch.value;
         GarbageCollector.CollectAllocationHeap();
 
-        Assert.Equal(AllocationRegionState.Free, region->regionState);
+        //The only region is the edge one: after freeing it is returned to the free space
+        Assert.Equal(0UL, Globals->allocationHeapSize);
         Assert.Equal(liveBytes, Globals->globalHeapSize);
         Assert.True(Globals->epoch.value - epochBefore >= (ulong)(count * 2 / 3));
         for(int index = 0; index < count; index++)

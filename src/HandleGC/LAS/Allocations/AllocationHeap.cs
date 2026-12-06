@@ -6,6 +6,11 @@ namespace HandleGC.LAS.Allocations;
 /// <summary>
 /// Provides way to get free allocation regions
 /// </summary>
+/// <remarks>
+/// Regions are placed down from the end of the lower address space. Region with index 1 is the highest one,
+/// region with index <see cref="PageCount"/> is the edge region (the lowest one, next to the free space).
+/// <see cref="Globals.allocationHeapSize"/> is changed only under <see cref="Globals.allocationHeapLock"/>
+/// </remarks>
 internal static unsafe class AllocationHeap
 {
     /// <summary>
@@ -25,56 +30,133 @@ internal static unsafe class AllocationHeap
     internal static ulong PageCount
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => UpperAddressSpace.Globals->allocationHeapSize / AllocationRegionSize;
+        get => Volatile.Read(ref UpperAddressSpace.Globals->allocationHeapSize) / AllocationRegionSize;
+    }
+
+    /// <summary>
+    /// Returns the header of the region by its index
+    /// </summary>
+    /// <param name="index">Index in range [1, <see cref="PageCount"/>]</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static AllocationRegionHeader* GetRegion(ulong index)
+    {
+        return (AllocationRegionHeader*)(LowerAddressSpace.EndAddress - index * AllocationRegionSize);
     }
 
     /// <summary>
     /// Finds free region and reserves it. If no free regions available, allocates a new one
     /// </summary>
     /// <param name="success">Contains true if region was reserved successfully. Otherwise, contains false</param>
-    /// <returns></returns>
+    /// <returns>Active region owned by the caller</returns>
+    /// <remarks>
+    /// Method is thread-safe
+    /// </remarks>
     internal static AllocationRegion TakeFreeRegion(out bool success)
     {
         success = true;
-        byte* endAddress = LowerAddressSpace.EndAddress;
         for(ulong index = 1, pageCount = PageCount; index <= pageCount; index++)
         {
-            //Finds free region. Reserves it with CAS
-            AllocationRegionHeader* header = (AllocationRegionHeader*)(endAddress - index * AllocationRegionSize);
-            if(header->regionState is not AllocationRegionState.Free)
+            //Finds free region. Reserves it with CAS.
+            //"pageCount" may be stale if the GC returned edge regions meanwhile. That is safe: the GC claims a region
+            //(Free -> Active) before returning it, and does not reuse its memory until every mutator reaches a safe point
+            AllocationRegionHeader* header = GetRegion(index);
+            if(AllocationRegionHeader.ReadState(header) is not AllocationRegionState.Free)
             {
                 continue;
             }
             if(Interlocked.CompareExchange(ref header->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is AllocationRegionState.Free)
             {
+                //"allocatedSize" was reset before the region was published as free
                 return new AllocationRegion(header);
             }
         }
 
-        //Other threads can also try to allocate new region, so we using lock to ensure single access.
-        WaitLock: while(UpperAddressSpace.Globals->allocationHeapLock)
-        {
-            Thread.SpinWait(100);
-        }
-        if(Interlocked.CompareExchange(ref UpperAddressSpace.Globals->allocationHeapLock, true, false))
-        {
-            goto WaitLock;
-        }
+        //Other threads can also try to allocate new region, so we using lock to ensure single access
+        EnterLock();
 
         //Allocate new region
-        //TODO: make access to the "LowerAddressSpace.FreeSpace" sync
+        //TODO: make access to the "LowerAddressSpace.FreeSpace" sync with the global heap (stage 4)
         if(LowerAddressSpace.FreeSpace < AllocationRegionSize)
         {
-            UpperAddressSpace.Globals->allocationHeapLock = false;
+            ExitLock();
             success = false;
             return default;
         }
-        UpperAddressSpace.Globals->allocationHeapSize += AllocationRegionSize;
-        AllocationRegionHeader* newHeader = (AllocationRegionHeader*)(endAddress - UpperAddressSpace.Globals->allocationHeapSize);
-        UpperAddressSpace.Globals->allocationHeapLock = false;
 
-        newHeader->regionState = AllocationRegionState.Active;
+        //Initialize the header before publishing the new heap size. Otherwise another thread could find the region
+        //in the search loop while its zeroed state still reads "Free", and two threads would get the same region
+        ulong newHeapSize = UpperAddressSpace.Globals->allocationHeapSize + AllocationRegionSize;
+        AllocationRegionHeader* newHeader = (AllocationRegionHeader*)(LowerAddressSpace.EndAddress - newHeapSize);
         newHeader->allocatedSize = AllocationRegionHeader.Size;
+        AllocationRegionHeader.WriteState(newHeader, AllocationRegionState.Active);
+        Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, newHeapSize);
+        ExitLock();
+
         return new AllocationRegion(newHeader);
+    }
+
+    /// <summary>
+    /// Returns free regions from the edge of the heap to the free space, while the edge region is free
+    /// </summary>
+    /// <returns>True if at least one region was returned</returns>
+    /// <remarks>
+    /// Called only by the GC thread. After a true result the GC must wait for the safe points before the memory of
+    /// returned regions is reused: a mutator with a stale <see cref="PageCount"/> may still read their headers.
+    /// The wait must be outside of the lock, because mutators spin on the lock without reaching a safe point
+    /// </remarks>
+    internal static bool ReturnEdgeRegions()
+    {
+        bool returned = false;
+        EnterLock();
+        while(true)
+        {
+            ulong heapSize = UpperAddressSpace.Globals->allocationHeapSize;
+            if(heapSize == 0)
+            {
+                break;
+            }
+
+            //Claim the edge region, so a mutator in the search loop cannot take it while it is being returned.
+            //The claimed header stays "Active" outside of the heap: a stale reader skips it,
+            //and growing the heap initializes it again
+            AllocationRegionHeader* edge = (AllocationRegionHeader*)(LowerAddressSpace.EndAddress - heapSize);
+            if(Interlocked.CompareExchange(ref edge->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is not AllocationRegionState.Free)
+            {
+                break;
+            }
+            Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, heapSize - AllocationRegionSize);
+            returned = true;
+        }
+        ExitLock();
+
+        //TODO: decommit returned regions (VirtualMemory.Decommit). Needs a commit on growth of both heaps
+        //into this memory, so it is postponed until the boundary between the heaps is synchronized (stage 4)
+        return returned;
+    }
+
+    /// <summary>
+    /// Acquires <see cref="Globals.allocationHeapLock"/>
+    /// </summary>
+    internal static void EnterLock()
+    {
+        while(true)
+        {
+            while(Volatile.Read(ref UpperAddressSpace.Globals->allocationHeapLock))
+            {
+                Thread.SpinWait(100);
+            }
+            if(!Interlocked.CompareExchange(ref UpperAddressSpace.Globals->allocationHeapLock, true, false))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Releases <see cref="Globals.allocationHeapLock"/>. Release write publishes every change made under the lock
+    /// </summary>
+    internal static void ExitLock()
+    {
+        Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapLock, false);
     }
 }
