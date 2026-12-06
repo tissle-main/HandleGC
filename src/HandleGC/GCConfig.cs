@@ -28,7 +28,11 @@ internal sealed class GCConfig
     /// <summary>
     /// Amount of the object bytes marked with "RSFlag" per one safepoint wait (stage 2)
     /// </summary>
-    public int MarkBatchBytes = 64 * 1024;
+    /// <remarks>
+    /// 256 KiB halves the GC time spent waiting for safe points compared to 64 KiB; the share of accesses that take
+    /// the slow path grows about 3 times, to ~0.05%, with the same latency percentiles (measured, docs/results)
+    /// </remarks>
+    public int MarkBatchBytes = 256 * 1024;
 
     /// <summary>
     /// Objects larger than this threshold are allocated outside of the allocation regions (stage 3)

@@ -59,6 +59,13 @@ internal static unsafe class Measurements
     internal static double[] Rates = [972, 2187, 0];
 
     /// <summary>
+    /// <see cref="GCConfig.MarkBatchBytes"/> values of the latency and safe point measurements. Null = defaults of each measurement
+    /// </summary>
+    internal static int[]? Batches;
+
+    private static readonly int DefaultMarkBatchBytes = new GCConfig().MarkBatchBytes;
+
+    /// <summary>
     /// Per-mutator counters on separate cache lines
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 128)]
@@ -143,7 +150,7 @@ internal static unsafe class Measurements
             Console.WriteLine("| Target, MiB/s | Achieved, MiB/s | Moved by GC, MiB/s | GC busy | GC time: regions / handles / dead count / compaction | Backpressure waits (handle table) | Waited, ms | Free space trend, MiB/s | Free space min, MiB | Kept up |");
             Console.WriteLine("|---:|---:|---:|---:|---|---:|---:|---:|---:|:---:|");
 
-            StartChurn(Threads, fraction, liveSlots: LiveObjects / Threads, markBatchBytes: 64 * 1024, lowerSpaceMiB: 1024, targetMiB: 128);
+            StartChurn(Threads, fraction, liveSlots: LiveObjects / Threads, markBatchBytes: DefaultMarkBatchBytes, lowerSpaceMiB: 1024, targetMiB: 128);
             double target = 128;
             int failures = 0;
             while(failures < 2)
@@ -261,7 +268,7 @@ internal static unsafe class Measurements
         {
             foreach(double rate in Rates)
             {
-                StartChurn(Threads, fraction, LiveObjects / Threads, 64 * 1024, lowerSpaceMiB: 1024, rate);
+                StartChurn(Threads, fraction, LiveObjects / Threads, DefaultMarkBatchBytes, lowerSpaceMiB: 1024, rate);
                 Thread.Sleep(TimeSpan.FromSeconds(StepSeconds));
 
                 long startBytes = TotalBytes();
@@ -327,9 +334,11 @@ internal static unsafe class Measurements
         Console.WriteLine();
         Console.WriteLine("| Mode | Accesses | ≥ 1 tick | p50 | p99 | p99.9 | p99.99 | max | Saw RSFlag | Saw GCLocked | RSFlag p99 | RSFlag max |");
         Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
-        foreach(bool withGC in new[] { false, true })
+        //No GC once, then the GC with every batch size
+        int[] batches = Batches ?? [DefaultMarkBatchBytes];
+        foreach((bool withGC, int batch) in batches.Select(batch => (true, batch)).Prepend((false, batches[0])))
         {
-            GCConfig config = new() { MutatorThreadCount = Threads, LowerSpaceSize = 1024UL * 1024 * 1024 };
+            GCConfig config = new() { MutatorThreadCount = Threads, LowerSpaceSize = 1024UL * 1024 * 1024, MarkBatchBytes = batch };
             Runtime.Init(config);
             Prepare(Threads, withGC ? 0.1 : 0, LiveObjects / Threads, readers, readersChurn: withGC);
             Volatile.Write(ref targetBytesPerSecondPerThread, BackgroundRateMiB * MiB / Math.Max(1, Threads - readers));
@@ -359,7 +368,7 @@ internal static unsafe class Measurements
             long[] buckets = total.All.Snapshot();
             long atLeastOneTick = buckets.Skip(1).Sum();
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"| {(withGC ? "GC running" : "no GC")} | {total.Count:N0} | {(double)atLeastOneTick / total.Count:P2} | " +
+                $"| {(withGC ? $"GC running, batch {batch / 1024} KiB" : "no GC")} | {total.Count:N0} | {(double)atLeastOneTick / total.Count:P2} | " +
                 $"{Ns(total.All.GetPercentileUpperBound(50))} | {Ns(total.All.GetPercentileUpperBound(99))} | " +
                 $"{Ns(total.All.GetPercentileUpperBound(99.9))} | {Ns(total.All.GetPercentileUpperBound(99.99))} | " +
                 $"{Ns(GCStatistics.TicksToNanoseconds(total.MaxTicks))} | {(double)total.RSFlagCount / total.Count:P4} | " +
@@ -482,7 +491,7 @@ internal static unsafe class Measurements
         mutatorCounts.Add(Environment.ProcessorCount);
         foreach(int mutators in mutatorCounts)
         {
-            foreach(int batch in new[] { 4 * 1024, 16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024 })
+            foreach(int batch in Batches ?? [4 * 1024, 16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024])
             {
                 StartChurn(mutators, 0.1, LiveObjects / mutators, batch, lowerSpaceMiB: 1024, BackgroundRateMiB);
                 Thread.Sleep(1000);
@@ -556,7 +565,7 @@ internal static unsafe class Measurements
         Console.WriteLine("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|");
         foreach(double fraction in new[] { 0.01, 0.1, 0.3 })
         {
-            StartChurn(Threads, fraction, LiveObjects / Threads, 64 * 1024, lowerSpaceMiB: 1024, MemoryRateMiB);
+            StartChurn(Threads, fraction, LiveObjects / Threads, DefaultMarkBatchBytes, lowerSpaceMiB: 1024, MemoryRateMiB);
             Thread.Sleep(TimeSpan.FromSeconds(StepSeconds));
             Runtime.StopMutatorThreads();
             Runtime.StopGCThread();
