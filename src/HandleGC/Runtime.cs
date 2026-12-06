@@ -1,0 +1,135 @@
+﻿using HandleGC.LAS;
+using HandleGC.UAS;
+using HandleGC.LAS.Allocations;
+
+namespace HandleGC;
+
+/// <summary>
+/// Entry point of the runtime: initializes address spaces, owns managed threads and frees everything on shutdown
+/// </summary>
+/// <remarks>
+/// <see cref="Init"/> and <see cref="Shutdown"/> are not thread-safe and must be called from one controlling thread
+/// </remarks>
+internal static unsafe class Runtime
+{
+    private static readonly List<Thread> mutatorThreads = [];
+    private static Thread? gcThread;
+    private static bool mutatorStopRequested;
+    private static bool gcStopRequested;
+
+    internal static GCConfig? Config { get; private set; }
+    internal static bool IsInitialized => Config is not null;
+
+    /// <summary>
+    /// Mutator loops must exit when this becomes true
+    /// </summary>
+    internal static bool MutatorStopRequested => Volatile.Read(ref mutatorStopRequested);
+
+    /// <summary>
+    /// GC loop must exit when this becomes true
+    /// </summary>
+    internal static bool GCStopRequested => Volatile.Read(ref gcStopRequested);
+
+    /// <summary>
+    /// Initializes lower and upper address spaces, globals and hardware threads. Starts no threads
+    /// </summary>
+    /// <param name="config">Runtime configuration. Must not be changed until <see cref="Shutdown"/></param>
+    /// <exception cref="InvalidOperationException">Throws if runtime is already initialized</exception>
+    internal static void Init(GCConfig config)
+    {
+        if(IsInitialized)
+        {
+            throw new InvalidOperationException("Runtime is already initialized");
+        }
+        config.Validate();
+
+        Volatile.Write(ref mutatorStopRequested, false);
+        Volatile.Write(ref gcStopRequested, false);
+        try
+        {
+            AllocationHeap.Init(config);
+            LowerAddressSpace.Init(config);
+            UpperAddressSpace.Init(config);
+        }
+        catch
+        {
+            UpperAddressSpace.Release();
+            LowerAddressSpace.Release();
+            throw;
+        }
+        Config = config;
+    }
+
+    /// <summary>
+    /// Starts a managed thread that executes the mutator loop for the hardware thread
+    /// </summary>
+    /// <param name="hthread">Hardware thread state</param>
+    /// <param name="body">Mutator loop. Must exit when <see cref="MutatorStopRequested"/> becomes true</param>
+    internal static void StartMutatorThread(HardwareThread* hthread, MutatorBody body)
+    {
+        EnsureInitialized();
+        Thread thread = new(() => body(hthread))
+        {
+            IsBackground = true,
+            Name = $"HandleGC mutator {mutatorThreads.Count}"
+        };
+        mutatorThreads.Add(thread);
+        thread.Start();
+    }
+
+    /// <summary>
+    /// Starts the single GC thread
+    /// </summary>
+    /// <param name="body">GC loop. Must exit when <see cref="GCStopRequested"/> becomes true</param>
+    /// <exception cref="InvalidOperationException">Throws if GC thread is already started</exception>
+    internal static void StartGCThread(Action body)
+    {
+        EnsureInitialized();
+        if(gcThread is not null)
+        {
+            //Main invariant: there is always only one GC thread
+            throw new InvalidOperationException("GC thread is already started");
+        }
+        gcThread = new Thread(() => body())
+        {
+            IsBackground = true,
+            Name = "HandleGC GC"
+        };
+        gcThread.Start();
+    }
+
+    /// <summary>
+    /// Stops all threads and frees memory of both address spaces. Does nothing if runtime is not initialized
+    /// </summary>
+    internal static void Shutdown()
+    {
+        if(!IsInitialized)
+        {
+            return;
+        }
+
+        //GC is stopped first: it waits for mutator safe points, so mutators must still be running while it finishes
+        Volatile.Write(ref gcStopRequested, true);
+        gcThread?.Join();
+        gcThread = null;
+
+        Volatile.Write(ref mutatorStopRequested, true);
+        foreach(Thread thread in mutatorThreads)
+        {
+            thread.Join();
+        }
+        mutatorThreads.Clear();
+
+        UpperAddressSpace.Release();
+        LowerAddressSpace.Release();
+        Config = null;
+    }
+
+    private static void EnsureInitialized()
+    {
+        if(!IsInitialized)
+        {
+            throw new InvalidOperationException("Runtime is not initialized");
+        }
+    }
+}

@@ -1,6 +1,21 @@
-<Solution>
+﻿<Solution>
   <Folder Name="/Solution Items/">
+    <File Path="CLAUDE.md" />
     <File Path="README.md" />
   </Folder>
-  <Project Path="HandleGC/HandleGC.csproj" />
+  <Folder Name="/docs/">
+    <File Path="docs/PLAN.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/HandleGC/HandleGC.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/HandleGC.Stress/HandleGC.Stress.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HandleGC.Tests/HandleGC.Tests.csproj" />
+  </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/HandleBench/HandleBench.csproj" />
+  </Folder>
 </Solution>

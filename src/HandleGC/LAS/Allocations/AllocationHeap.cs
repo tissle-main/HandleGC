@@ -8,7 +8,19 @@ namespace HandleGC.LAS.Allocations;
 /// </summary>
 internal static unsafe class AllocationHeap
 {
-    internal const ulong AllocationRegionSize = LowerAddressSpace.MemoryPageSize * 250;
+    /// <summary>
+    /// Size of one allocation region, including its header. Set from <see cref="GCConfig.AllocationRegionSize"/>
+    /// </summary>
+    internal static ulong AllocationRegionSize { get; private set; }
+
+    /// <summary>
+    /// Applies configuration. Must be called before any region is taken
+    /// </summary>
+    /// <param name="config">Runtime configuration</param>
+    internal static void Init(GCConfig config)
+    {
+        AllocationRegionSize = config.AllocationRegionSize;
+    }
 
     internal static ulong PageCount
     {
