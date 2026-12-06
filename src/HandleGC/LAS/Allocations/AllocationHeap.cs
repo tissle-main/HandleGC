@@ -1,4 +1,5 @@
 ﻿using HandleGC.UAS;
+using HandleGC.LAS.GarbageCollection;
 using System.Runtime.CompilerServices;
 
 namespace HandleGC.LAS.Allocations;
@@ -44,7 +45,7 @@ internal static unsafe class AllocationHeap
     }
 
     /// <summary>
-    /// Finds free region and reserves it. If no free regions available, allocates a new one
+    /// Finds free region and reserves it. If no free regions available, allocates a new one. Never waits for the GC
     /// </summary>
     /// <param name="success">Contains true if region was reserved successfully. Otherwise, contains false</param>
     /// <returns>Active region owned by the caller</returns>
@@ -53,7 +54,72 @@ internal static unsafe class AllocationHeap
     /// </remarks>
     internal static AllocationRegion TakeFreeRegion(out bool success)
     {
-        success = true;
+        return TakeFreeRegion(null, out success);
+    }
+
+    /// <summary>
+    /// Finds free region and reserves it. If no free regions available, allocates a new one
+    /// </summary>
+    /// <param name="self">
+    /// Hardware thread of the calling mutator, or null if the caller must not wait. Backpressure: when free space is below
+    /// <see cref="GCConfig.BackpressureRegionsPerMutator"/> regions per mutator, the mutator wakes the GC and waits parked
+    /// for a full GC cycle. Taking a region is therefore a safe point: the caller must hold no raw object addresses
+    /// </param>
+    /// <param name="success">Contains true if region was reserved successfully. False only if after a full GC cycle there is still no space</param>
+    /// <returns>Active region owned by the caller</returns>
+    /// <remarks>
+    /// Method is thread-safe
+    /// </remarks>
+    internal static AllocationRegion TakeFreeRegion(HardwareThread* self, out bool success)
+    {
+        GCConfig config = Runtime.Config!;
+        ulong threshold = (ulong)config.BackpressureRegionsPerMutator * (ulong)config.MutatorThreadCount * AllocationRegionSize;
+        bool canWait = self is not null;
+        bool waited = false;
+        while(true)
+        {
+            if(TryTakeRegion(threshold, ignoreThreshold: waited || !canWait || !GCThread.IsRunning, out AllocationRegion region))
+            {
+                success = true;
+                return region;
+            }
+            if(waited || !canWait || !GCThread.IsRunning)
+            {
+                //Either a full GC cycle did not free enough space, or nobody can free it
+                success = false;
+                return default;
+            }
+
+            //Leave the rest of the space to the GC and wait for a cycle. Then search again with a fresh region count
+            WaitForGCCycle(self);
+            waited = true;
+        }
+    }
+
+    /// <summary>
+    /// Waits parked until a GC cycle that starts after this call is finished, or the GC thread stops
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling mutator</param>
+    private static void WaitForGCCycle(HardwareThread* self)
+    {
+        long cycle = GCThread.RequestCycle();
+        HardwareThread.Park(self);
+        SpinWait spin = default;
+        while(!GCThread.IsCycleCompleted(cycle) && GCThread.IsRunning)
+        {
+            spin.SpinOnce();
+        }
+        HardwareThread.Unpark(self);
+    }
+
+    /// <summary>
+    /// One attempt to take a region: free region first, then growth of the heap
+    /// </summary>
+    /// <param name="threshold">Growth is refused if free space after it would be below this value</param>
+    /// <param name="ignoreThreshold">Grow while there is space for one region</param>
+    /// <param name="region">Taken region</param>
+    private static bool TryTakeRegion(ulong threshold, bool ignoreThreshold, out AllocationRegion region)
+    {
         for(ulong index = 1, pageCount = PageCount; index <= pageCount; index++)
         {
             //Finds free region. Reserves it with CAS.
@@ -67,20 +133,21 @@ internal static unsafe class AllocationHeap
             if(Interlocked.CompareExchange(ref header->regionState, AllocationRegionState.Active, AllocationRegionState.Free) is AllocationRegionState.Free)
             {
                 //"allocatedSize" was reset before the region was published as free
-                return new AllocationRegion(header);
+                region = new AllocationRegion(header);
+                return true;
             }
         }
 
         //Other threads can also try to allocate new region, so we using lock to ensure single access
         EnterLock();
 
-        //Allocate new region
-        //TODO: make access to the "LowerAddressSpace.FreeSpace" sync with the global heap (stage 4)
-        if(LowerAddressSpace.FreeSpace < AllocationRegionSize)
+        //Allocate new region. The global heap grows only under the same lock (GC reservation), so the check is exact
+        ulong freeSpace = LowerAddressSpace.FreeSpace;
+        if(freeSpace < AllocationRegionSize || (!ignoreThreshold && freeSpace - AllocationRegionSize < threshold))
         {
             ExitLock();
-            success = false;
-            return default;
+            region = default;
+            return false;
         }
 
         //Initialize the header before publishing the new heap size. Otherwise another thread could find the region
@@ -92,7 +159,8 @@ internal static unsafe class AllocationHeap
         Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, newHeapSize);
         ExitLock();
 
-        return new AllocationRegion(newHeader);
+        region = new AllocationRegion(newHeader);
+        return true;
     }
 
     /// <summary>
@@ -129,8 +197,8 @@ internal static unsafe class AllocationHeap
         }
         ExitLock();
 
-        //TODO: decommit returned regions (VirtualMemory.Decommit). Needs a commit on growth of both heaps
-        //into this memory, so it is postponed until the boundary between the heaps is synchronized (stage 4)
+        //TODO: decommit returned regions (VirtualMemory.Decommit). Needs a commit when either heap grows into this memory,
+        //and a way for a stale reader of the region count not to touch decommitted pages
         return returned;
     }
 

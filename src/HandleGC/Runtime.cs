@@ -1,6 +1,7 @@
 ﻿using HandleGC.LAS;
 using HandleGC.UAS;
 using HandleGC.LAS.Allocations;
+using HandleGC.LAS.GarbageCollection;
 
 namespace HandleGC;
 
@@ -45,6 +46,10 @@ internal static unsafe class Runtime
 
         Volatile.Write(ref mutatorStopRequested, false);
         Volatile.Write(ref gcStopRequested, false);
+        GarbageCollector.ResetOwner();
+        GCThread.Reset();
+        //Config is visible during initialization: hardware threads take their regions through the allocator
+        Config = config;
         try
         {
             AllocationHeap.Init(config);
@@ -55,9 +60,9 @@ internal static unsafe class Runtime
         {
             UpperAddressSpace.Release();
             LowerAddressSpace.Release();
+            Config = null;
             throw;
         }
-        Config = config;
     }
 
     /// <summary>
@@ -91,11 +96,10 @@ internal static unsafe class Runtime
     }
 
     /// <summary>
-    /// Starts the single GC thread
+    /// Starts the single GC thread (<see cref="GCThread"/>)
     /// </summary>
-    /// <param name="body">GC loop. Must exit when <see cref="GCStopRequested"/> becomes true</param>
     /// <exception cref="InvalidOperationException">Throws if GC thread is already started</exception>
-    internal static void StartGCThread(Action body)
+    internal static void StartGCThread()
     {
         EnsureInitialized();
         if(gcThread is not null)
@@ -103,7 +107,7 @@ internal static unsafe class Runtime
             //Main invariant: there is always only one GC thread
             throw new InvalidOperationException("GC thread is already started");
         }
-        gcThread = new Thread(() => body())
+        gcThread = new Thread(GCThread.Run)
         {
             IsBackground = true,
             Name = "HandleGC GC"
@@ -123,9 +127,7 @@ internal static unsafe class Runtime
 
         //GC is stopped first, so it never works on the heap while mutators exit.
         //It does not depend on mutators to finish: exited mutator threads are parked
-        Volatile.Write(ref gcStopRequested, true);
-        gcThread?.Join();
-        gcThread = null;
+        StopGCThread();
 
         Volatile.Write(ref mutatorStopRequested, true);
         foreach(Thread thread in mutatorThreads)
@@ -136,7 +138,19 @@ internal static unsafe class Runtime
 
         UpperAddressSpace.Release();
         LowerAddressSpace.Release();
+        GarbageCollector.ResetOwner();
         Config = null;
+    }
+
+    /// <summary>
+    /// Stops the GC thread and waits for it. Mutators keep running; a mutator waiting for a GC cycle
+    /// (backpressure) stops waiting, because the GC thread is not running anymore
+    /// </summary>
+    internal static void StopGCThread()
+    {
+        Volatile.Write(ref gcStopRequested, true);
+        gcThread?.Join();
+        gcThread = null;
     }
 
     private static void EnsureInitialized()

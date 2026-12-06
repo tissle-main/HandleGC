@@ -127,6 +127,9 @@ public sealed unsafe class AllocationHeapTests : IDisposable
             {
                 GarbageCollector.CollectAllocationHeap();
             }
+
+            //Final collection on the same thread: there is only one GC thread
+            GarbageCollector.CollectAllocationHeap();
         });
         gc.Start();
 
@@ -136,7 +139,6 @@ public sealed unsafe class AllocationHeapTests : IDisposable
         }
         Volatile.Write(ref stop, true);
         gc.Join();
-        GarbageCollector.CollectAllocationHeap();
 
         Assert.Equal(0, conflicts);
 
@@ -232,20 +234,30 @@ public sealed unsafe class AllocationHeapTests : IDisposable
     }
 
     [Fact]
-    public void Allocate_NoSpaceForNewRegion_KeepsCurrentRegion()
+    public void Allocate_NoSpaceForNewRegion_ThrowsAndRecoversAfterCollection()
     {
+        //No GC thread: the mutator does not wait for a cycle and gets OOM at once
         InitSmallRegions(lowerSpaceSize: RegionSize);
         HardwareThread* hthread = Globals->GetHardwareThread(0);
         AllocationRegionHeader* region = hthread->allocationRegion.regionHeader;
         uint maxSize = (uint)(RegionSize - AllocationRegionHeader.Size - ObjectHeader.Size);
 
-        hthread->GCNew(1, out _);
+        ulong* small = hthread->GCNew(1, out _);
         Assert.Throws<OutOfMemoryException>(() => hthread->GCNew(maxSize, out _));
 
-        //Region is not retired and stays usable
-        Assert.Equal((nint)region, (nint)hthread->allocationRegion.regionHeader);
-        Assert.Equal(AllocationRegionState.Active, region->regionState);
+        //Full region is retired before taking a new one, so the GC can collect it while the mutator waits
+        Assert.True(hthread->allocationRegion.regionHeader is null);
+        Assert.Equal(AllocationRegionState.Retired, region->regionState);
+
+        //Alive object does not fit in the free space: region stays retired
+        Assert.False(GarbageCollector.CollectAllocationHeap());
+        Assert.Equal(AllocationRegionState.Retired, region->regionState);
+
+        //After the deletion the region is collected and the next allocation takes a region again
+        ObjectAccessor.DeleteObject(small);
+        Assert.True(GarbageCollector.CollectAllocationHeap());
         hthread->GCNew(1, out bool success);
         Assert.True(success);
+        Assert.False(hthread->allocationRegion.regionHeader is null);
     }
 }

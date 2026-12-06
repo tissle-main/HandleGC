@@ -1,5 +1,6 @@
 ﻿using HandleGC.UAS;
 using System.Numerics;
+using System.Diagnostics;
 using HandleGC.UAS.Handles;
 using HandleGC.LAS.Allocations;
 
@@ -11,10 +12,40 @@ namespace HandleGC.LAS.GarbageCollection;
 internal static unsafe class GarbageCollector
 {
     /// <summary>
+    /// Managed id of the only thread allowed to run the GC. Zero until the first GC call after <see cref="Runtime.Init"/>
+    /// </summary>
+    private static int ownerThreadId;
+
+    /// <summary>
+    /// Forgets the GC thread. Called by <see cref="Runtime"/> on initialization and shutdown
+    /// </summary>
+    internal static void ResetOwner()
+    {
+        Volatile.Write(ref ownerThreadId, 0);
+    }
+
+    /// <summary>
+    /// Main invariant: there is always only one GC thread. The first thread that runs the GC becomes its owner
+    /// (normally <see cref="GCThread"/>), and any other thread is rejected
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Throws if the calling thread is not the GC thread</exception>
+    [Conditional("DEBUG")]
+    internal static void CheckGCThread()
+    {
+        int current = Environment.CurrentManagedThreadId;
+        int owner = Interlocked.CompareExchange(ref ownerThreadId, current, 0);
+        if(owner != 0 && owner != current)
+        {
+            throw new InvalidOperationException($"GC is owned by thread {owner}, but was called from thread {current}");
+        }
+    }
+
+    /// <summary>
     /// Clears global heap by placing all alive objects sequentially from left
     /// </summary>
     internal static void CollectGlobalHeap()
     {
+        CheckGCThread();
         byte* startAddress = LowerAddressSpace.StartAddress;
         byte* endAddress = GlobalHeap.TopAddress;
         byte* allocationAddress = startAddress;
@@ -50,18 +81,40 @@ internal static unsafe class GarbageCollector
             }
         }
         WaitForPendingDeletion(ref pendingDeletion);
-        UpperAddressSpace.Globals->globalHeapSize = (ulong)(allocationAddress - startAddress);
+
+        //Only the GC thread writes the size. Shrinking only adds free space, so mutators may read a stale bigger value
+        Volatile.Write(ref UpperAddressSpace.Globals->globalHeapSize, (ulong)(allocationAddress - LowerAddressSpace.StartAddress));
     }
 
     /// <summary>
     /// Frees allocation region by moving all alive objects to the global heap
     /// </summary>
     /// <param name="allocationRegion">Retired allocation region</param>
-    internal static void CollectAllocationRegion(AllocationRegionHeader* allocationRegion)
+    /// <returns>False if there is no free space for the alive objects: the region stays retired</returns>
+    internal static bool CollectAllocationRegion(AllocationRegionHeader* allocationRegion)
     {
+        CheckGCThread();
         byte* startAddress = (byte*)allocationRegion + AllocationRegionHeader.Size;
         byte* endAddress = startAddress + allocationRegion->allocatedSize - AllocationRegionHeader.Size;
-        byte* allocationAddress = GlobalHeap.TopAddress;
+
+        //Count alive bytes. The region is retired: no new objects, "Alive" only goes from true to false,
+        //so the real amount to move can only be smaller
+        ulong liveBytes = CountLiveBytes(startAddress, endAddress);
+
+        //Reserve space at the top of the global heap under the same lock as "TakeFreeRegion".
+        //Check and growth are one operation for both heaps, so they never overlap
+        Globals* globals = UpperAddressSpace.Globals;
+        AllocationHeap.EnterLock();
+        if(LowerAddressSpace.FreeSpace < liveBytes)
+        {
+            AllocationHeap.ExitLock();
+            return false;
+        }
+        byte* reservationAddress = GlobalHeap.TopAddress;
+        Volatile.Write(ref globals->globalHeapSize, globals->globalHeapSize + liveBytes);
+        AllocationHeap.ExitLock();
+
+        byte* allocationAddress = reservationAddress;
         bool pendingDeletion = false;
         while(startAddress < endAddress)
         {
@@ -80,10 +133,16 @@ internal static unsafe class GarbageCollector
                     continue;
                 }
                 allocationAddress += length;
-
-                //TODO: provide some way to sync access to the "LowerAddressSpace.FreeSpace"
-                UpperAddressSpace.Globals->globalHeapSize += length;
             }
+        }
+
+        //Give back the unused tail of the reservation (objects deleted meanwhile). There are no holes:
+        //alive objects are copied one after another from the reservation address
+        ulong movedBytes = (ulong)(allocationAddress - reservationAddress);
+        Debug.Assert(movedBytes <= liveBytes, "Moved more bytes than were alive");
+        if(movedBytes < liveBytes)
+        {
+            Volatile.Write(ref globals->globalHeapSize, globals->globalHeapSize - (liveBytes - movedBytes));
         }
 
         //Region memory is reused after this point
@@ -99,22 +158,63 @@ internal static unsafe class GarbageCollector
             //Mutators with a stale region count may still read headers of the returned regions
             UpperAddressSpace.Globals->WaitForSafePoints();
         }
+        return true;
     }
 
     /// <summary>
     /// Collect all retired allocation regions
     /// </summary>
-    internal static void CollectAllocationHeap()
+    /// <returns>False if some region could not be collected because there is no space in the global heap</returns>
+    internal static bool CollectAllocationHeap()
     {
+        CheckGCThread();
+        bool success = true;
         for(ulong pageIndex = 1; pageIndex <= AllocationHeap.PageCount; pageIndex++)
         {
             //Acquire: objects and "allocatedSize" written before retiring are visible after reading the state
             AllocationRegionHeader* header = AllocationHeap.GetRegion(pageIndex);
-            if(AllocationRegionHeader.ReadState(header) is AllocationRegionState.Retired)
+            if(AllocationRegionHeader.ReadState(header) is AllocationRegionState.Retired && !CollectAllocationRegion(header))
             {
-                CollectAllocationRegion(header);
+                success = false;
             }
         }
+        return success;
+    }
+
+    /// <summary>
+    /// Counts bytes of dead objects in the global heap
+    /// </summary>
+    /// <remarks>
+    /// Only the GC thread changes the layout of the global heap, so walking it here is safe.
+    /// The result is a hint: objects may die during the walk
+    /// </remarks>
+    internal static ulong CountGlobalHeapDeadBytes()
+    {
+        CheckGCThread();
+        byte* startAddress = LowerAddressSpace.StartAddress;
+        byte* endAddress = GlobalHeap.TopAddress;
+        return (ulong)(endAddress - startAddress) - CountLiveBytes(startAddress, endAddress);
+    }
+
+    /// <summary>
+    /// Sums the lengths of the alive objects in the sequence
+    /// </summary>
+    /// <param name="startAddress">Address of the first object header</param>
+    /// <param name="endAddress">End of the object sequence</param>
+    private static ulong CountLiveBytes(byte* startAddress, byte* endAddress)
+    {
+        ulong liveBytes = 0;
+        while(startAddress < endAddress)
+        {
+            ObjectHeader* header = (ObjectHeader*)startAddress;
+            uint length = header->Length;
+            if(header->Alive)
+            {
+                liveBytes += length;
+            }
+            startAddress += length;
+        }
+        return liveBytes;
     }
 
     /// <summary>
@@ -122,6 +222,7 @@ internal static unsafe class GarbageCollector
     /// </summary>
     internal static void CollectHandleTable()
     {
+        CheckGCThread();
         ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
         for(uint wordIndex = 0; wordIndex < HandleTableBitmap.WordCount; wordIndex++)
         {

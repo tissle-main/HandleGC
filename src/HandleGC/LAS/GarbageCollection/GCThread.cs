@@ -1,0 +1,127 @@
+﻿using HandleGC.UAS;
+
+namespace HandleGC.LAS.GarbageCollection;
+
+/// <summary>
+/// The single GC thread of the runtime. It is not a mutator: it never allocates in the managed heap
+/// and is not waited for in <see cref="Globals.WaitForSafePoints"/>
+/// </summary>
+/// <remarks>
+/// Cycle: collect allocation heap, collect handle table, collect global heap if needed, then sleep until
+/// a request (<see cref="RequestCycle"/>) or a timeout
+/// </remarks>
+internal static class GCThread
+{
+    private static readonly ManualResetEventSlim requestEvent = new(false);
+    private static long startedCycles;
+    private static long completedCycles;
+    private static long globalHeapCollections;
+    private static bool running;
+
+    /// <summary>
+    /// True while the GC thread loop is running
+    /// </summary>
+    internal static bool IsRunning => Volatile.Read(ref running);
+
+    /// <summary>
+    /// Count of the finished GC cycles
+    /// </summary>
+    internal static long CompletedCycles => Interlocked.Read(ref completedCycles);
+
+    /// <summary>
+    /// Count of the global heap collections
+    /// </summary>
+    internal static long GlobalHeapCollections => Interlocked.Read(ref globalHeapCollections);
+
+    /// <summary>
+    /// Resets counters. Called by <see cref="Runtime"/> before the thread starts
+    /// </summary>
+    internal static void Reset()
+    {
+        requestEvent.Reset();
+        Interlocked.Exchange(ref startedCycles, 0);
+        Interlocked.Exchange(ref completedCycles, 0);
+        Interlocked.Exchange(ref globalHeapCollections, 0);
+    }
+
+    /// <summary>
+    /// GC thread loop. Exits when <see cref="Runtime.GCStopRequested"/> becomes true
+    /// </summary>
+    internal static void Run()
+    {
+        GarbageCollector.CheckGCThread();
+        GCConfig config = Runtime.Config!;
+        Volatile.Write(ref running, true);
+        try
+        {
+            while(!Runtime.GCStopRequested)
+            {
+                //Reset before the cycle starts: a request made after this point is served by this cycle or the next one
+                requestEvent.Reset();
+                Interlocked.Increment(ref startedCycles);
+                RunCycle(config);
+                Interlocked.Increment(ref completedCycles);
+                requestEvent.Wait(config.GCIdleWaitMilliseconds);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref running, false);
+        }
+    }
+
+    /// <summary>
+    /// Wakes the GC thread and returns the number of a cycle that starts after this call
+    /// </summary>
+    /// <returns>Cycle number to pass to <see cref="IsCycleCompleted"/></returns>
+    internal static long RequestCycle()
+    {
+        long target = Interlocked.Read(ref startedCycles) + 1;
+        requestEvent.Set();
+        return target;
+    }
+
+    /// <summary>
+    /// Checks whether the requested cycle is finished
+    /// </summary>
+    /// <param name="cycle">Value returned by <see cref="RequestCycle"/></param>
+    internal static bool IsCycleCompleted(long cycle)
+    {
+        return Interlocked.Read(ref completedCycles) >= cycle;
+    }
+
+    /// <summary>
+    /// One full GC cycle
+    /// </summary>
+    /// <param name="config">Runtime configuration</param>
+    internal static void RunCycle(GCConfig config)
+    {
+        bool reserved = GarbageCollector.CollectAllocationHeap();
+        GarbageCollector.CollectHandleTable();
+        if(!reserved || ShouldCollectGlobalHeap(config))
+        {
+            GarbageCollector.CollectGlobalHeap();
+            Interlocked.Increment(ref globalHeapCollections);
+            if(!reserved)
+            {
+                //Compaction freed space: retry regions that did not fit
+                GarbageCollector.CollectAllocationHeap();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Global heap is compacted when the share of dead bytes exceeds <see cref="GCConfig.GlobalHeapDeadRatio"/>
+    /// </summary>
+    /// <param name="config">Runtime configuration</param>
+    private static unsafe bool ShouldCollectGlobalHeap(GCConfig config)
+    {
+        ulong size = Volatile.Read(ref UpperAddressSpace.Globals->globalHeapSize);
+        if(size == 0)
+        {
+            return false;
+        }
+        ulong deadBytes = GarbageCollector.CountGlobalHeapDeadBytes();
+        return deadBytes > size * config.GlobalHeapDeadRatio;
+    }
+}

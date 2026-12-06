@@ -36,6 +36,22 @@ internal sealed class GCConfig
     public ulong LargeObjectThreshold = 256 * 1024;
 
     /// <summary>
+    /// Global heap is compacted when the share of dead bytes in it exceeds this value
+    /// </summary>
+    public double GlobalHeapDeadRatio = 0.25;
+
+    /// <summary>
+    /// Backpressure: when free space is below this count of regions per mutator, a mutator that needs a new region
+    /// wakes the GC and waits (parked) for a full GC cycle. The rest of the space is left for the GC to move objects
+    /// </summary>
+    public int BackpressureRegionsPerMutator = 2;
+
+    /// <summary>
+    /// Time the GC thread sleeps between cycles when nobody requests a collection
+    /// </summary>
+    public int GCIdleWaitMilliseconds = 5;
+
+    /// <summary>
     /// Checks that values are consistent with each other and with the memory layout
     /// </summary>
     /// <exception cref="ArgumentException">Throws if configuration is invalid</exception>
@@ -66,6 +82,14 @@ internal sealed class GCConfig
         if(MarkBatchBytes <= 0)
         {
             throw new ArgumentException($"{nameof(MarkBatchBytes)} must be positive");
+        }
+        if(GlobalHeapDeadRatio is < 0 or > 1)
+        {
+            throw new ArgumentException($"{nameof(GlobalHeapDeadRatio)} must be in range [0, 1]");
+        }
+        if(BackpressureRegionsPerMutator < 0 || GCIdleWaitMilliseconds < 0)
+        {
+            throw new ArgumentException($"{nameof(BackpressureRegionsPerMutator)} and {nameof(GCIdleWaitMilliseconds)} must not be negative");
         }
     }
 }

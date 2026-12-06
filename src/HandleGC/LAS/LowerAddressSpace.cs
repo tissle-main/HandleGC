@@ -17,7 +17,9 @@ internal static unsafe class LowerAddressSpace
         get
         {
             Globals* globals = UpperAddressSpace.Globals;
-            return Size - globals->globalHeapSize - globals->allocationHeapSize;
+            //Both sizes grow only under "allocationHeapLock", so a check and a growth under the lock are exact.
+            //Without the lock the value is a hint: the global heap may shrink and regions may be returned meanwhile
+            return Size - Volatile.Read(ref globals->globalHeapSize) - Volatile.Read(ref globals->allocationHeapSize);
         }
     }
     internal static byte* EndAddress

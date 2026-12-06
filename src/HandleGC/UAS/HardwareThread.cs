@@ -84,10 +84,9 @@ internal unsafe struct HardwareThread
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ulong* GCNew(uint size, out bool success)
     {
-        fixed(AllocationRegion* region = &allocationRegion)
-        fixed(HandleTableChunk* chunk = &handleTableChunk)
+        fixed(HardwareThread* self = &this)
         {
-            return ObjectAllocator.Allocate(region, chunk, size, out success);
+            return ObjectAllocator.Allocate(self, size, out success);
         }
     }
     #endregion

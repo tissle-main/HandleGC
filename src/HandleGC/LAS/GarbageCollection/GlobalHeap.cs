@@ -8,6 +8,6 @@ internal static unsafe class GlobalHeap
     internal static byte* TopAddress
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => LowerAddressSpace.StartAddress + UpperAddressSpace.Globals->globalHeapSize;
+        get => LowerAddressSpace.StartAddress + Volatile.Read(ref UpperAddressSpace.Globals->globalHeapSize);
     }
 }

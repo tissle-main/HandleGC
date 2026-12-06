@@ -4,7 +4,7 @@ using HandleGC.UAS;
 using HandleGC.LAS.GarbageCollection;
 using System.Diagnostics;
 
-//Usage: HandleGC.Stress [--threads N] [--duration SECONDS]
+//Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live OBJECTS]
 //Without --duration runs until Ctrl+C
 GCConfig config = new();
 double durationSeconds = double.PositiveInfinity;
@@ -18,9 +18,12 @@ for(int index = 0; index < args.Length; index++)
         case "--duration":
             durationSeconds = double.Parse(args[++index]);
             break;
+        case "--live":
+            StressLoops.LiveObjectsPerThread = int.Parse(args[++index]);
+            break;
         default:
             Console.Error.WriteLine($"Unknown argument: {args[index]}");
-            Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS]");
+            Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live OBJECTS]");
             return 1;
     }
 }
@@ -37,9 +40,10 @@ unsafe
 {
     UpperAddressSpace.Globals->RunAll(StressLoops.Mutator);
 }
-Runtime.StartGCThread(StressLoops.GC);
+Runtime.StartGCThread();
 
-Console.WriteLine($"Mutators: {config.MutatorThreadCount}, duration: {(double.IsInfinity(durationSeconds) ? "until Ctrl+C" : $"{durationSeconds} s")}");
+Console.WriteLine($"Mutators: {config.MutatorThreadCount}, live objects per mutator: {StressLoops.LiveObjectsPerThread}, " +
+    $"duration: {(double.IsInfinity(durationSeconds) ? "until Ctrl+C" : $"{durationSeconds} s")}");
 Stopwatch stopwatch = Stopwatch.StartNew();
 while(!stopEvent.Wait(StressLoops.Failed ? 0 : 1000) && !StressLoops.Failed && stopwatch.Elapsed.TotalSeconds < durationSeconds)
 {
@@ -64,8 +68,12 @@ return 0;
 internal static unsafe class StressLoops
 {
     private static long allocationCount;
-    private static long collectionCount;
     private static bool failed;
+
+    /// <summary>
+    /// Each mutator keeps this many objects alive: a new object replaces (deletes) a random old one
+    /// </summary>
+    internal static int LiveObjectsPerThread = 10_000;
 
     /// <summary>
     /// True if any mutator failed (for example, ran out of memory)
@@ -73,24 +81,30 @@ internal static unsafe class StressLoops
     internal static bool Failed => Volatile.Read(ref failed);
 
     /// <summary>
-    /// Allocates objects of random size, accesses and deletes some of them
+    /// Allocates objects of random size, accesses them and replaces random old objects, keeping the live set bounded
     /// </summary>
     internal static void Mutator(HardwareThread* hthread)
     {
+        nint[] live = new nint[LiveObjectsPerThread];
+        Random random = new();
         try
         {
             while(!Runtime.MutatorStopRequested)
             {
-                ulong* handle = hthread->GCNew((uint)Random.Shared.Next(0, 1024), out bool success);
+                ulong* handle = hthread->GCNew((uint)random.Next(0, 1024), out bool success);
                 Interlocked.Increment(ref allocationCount);
-                if(Random.Shared.NextDouble() > 0.5)
+                if(random.NextDouble() > 0.5)
                 {
                     ObjectAccessor.AcquireObject(handle, &ObjectAction);
                 }
-                if(Random.Shared.NextDouble() > 0.5)
+
+                int slot = random.Next(live.Length);
+                if(live[slot] != 0)
                 {
-                    ObjectAccessor.DeleteObject(handle);
+                    ObjectAccessor.AcquireObject((ulong*)live[slot], &ObjectAction);
+                    ObjectAccessor.DeleteObject((ulong*)live[slot]);
                 }
+                live[slot] = (nint)handle;
                 HardwareThread.SafePoint(hthread);
             }
         }
@@ -107,36 +121,12 @@ internal static unsafe class StressLoops
         }
     }
 
-    /// <summary>
-    /// Periodically collects allocation heap, handle table and global heap. Does not allocate
-    /// </summary>
-    internal static void GC()
-    {
-        for(long tick = 1; !Runtime.GCStopRequested; tick++)
-        {
-            if(tick % 2 == 0)
-            {
-                GarbageCollector.CollectAllocationHeap();
-            }
-            if(tick % 5 == 0)
-            {
-                GarbageCollector.CollectHandleTable();
-            }
-            if(tick % 10 == 0)
-            {
-                GarbageCollector.CollectGlobalHeap();
-                Interlocked.Increment(ref collectionCount);
-            }
-            Thread.Sleep(1);
-        }
-    }
-
     internal static void PrintStats(TimeSpan elapsed)
     {
         Globals* globals = UpperAddressSpace.Globals;
         Console.WriteLine(
             $"[{elapsed.TotalSeconds,6:F1} s] allocations: {Interlocked.Read(ref allocationCount),12:N0}, " +
-            $"global heap collections: {Interlocked.Read(ref collectionCount),6:N0}, " +
+            $"GC cycles: {GCThread.CompletedCycles,7:N0}, global heap collections: {GCThread.GlobalHeapCollections,6:N0}, " +
             $"global heap: {Volatile.Read(ref globals->globalHeapSize) / 1024,8:N0} KiB, " +
             $"allocation heap: {Volatile.Read(ref globals->allocationHeapSize) / 1024,8:N0} KiB, " +
             $"free: {LowerAddressSpace.FreeSpace / 1024,8:N0} KiB");

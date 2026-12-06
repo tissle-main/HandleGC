@@ -37,6 +37,8 @@ C# / .NET (`net10.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 - `ObjectHeader` (16 Б): `Alive | TypeAddress`, `Length` (разом із заголовком), `HandleIndex`.
 - Пам'ять виділяється через `Imports/VirtualMemory` (Windows: `VirtualAlloc`; інші ОС: `NativeMemory.AlignedAlloc`).
 - Розміри й кількість мутаторів — у `GCConfig`; запуск/зупинка — `Runtime.Init(config)` / `Runtime.Shutdown()`.
+  GC-потік — `GCThread` (`Runtime.StartGCThread()`); у Debug методи `GarbageCollector` перевіряють, що їх
+  викликає лише один потік (перший, що викликав GC після `Init`).
   Апаратні потоки — масив у верхньому просторі після `Globals` (`Globals->GetHardwareThread(i)`).
 - Структура: `src/HandleGC` (бібліотека), `samples/HandleGC.Stress` (стрес), `tests/HandleGC.Tests` (xUnit,
   без паралелізму), `bench/HandleBench`.
