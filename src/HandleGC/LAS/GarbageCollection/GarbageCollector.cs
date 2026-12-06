@@ -524,6 +524,13 @@ internal static unsafe class GarbageCollector
     /// Set to true if the object was deleted during the move phase: the mutator may still write "Alive = false" into it.
     /// Before the GC overwrites any memory it waits for the safe points (see <see cref="WaitForPendingDeletion"/>)
     /// </param>
+    /// <remarks>
+    /// The wait for pending deletions is made before locking, never while a handle is locked: a mutator that waits for
+    /// the unlock (<c>BeginSlow</c>, <c>DeleteObject</c>) does not reach a safe point, so the GC and the mutator would wait
+    /// for each other forever. Found by the protocol model (<c>tests/HandleGC.Tests/Model</c>, scenario "CompactionWithDeletion").
+    /// Waiting before the lock is enough: only deletions that made an earlier <see cref="HandleOps.TryLock"/> fail can
+    /// touch memory the GC overwrites, and they all started before this wait
+    /// </remarks>
     /// <returns>True if the object was moved and is alive. False if it was deleted, so its memory is free</returns>
     private static bool TryMoveObject(ObjectHeader* header, byte* destination, ref bool pendingDeletion)
     {
@@ -533,9 +540,16 @@ internal static unsafe class GarbageCollector
             return false;
         }
 
+        //Wait for pending deletions before locking, and only if the lock is likely to succeed:
+        //a run of deleted objects costs one wait, not one per object
+        ulong* handle = HandleTable.GetHandle(header->HandleIndex);
+        if(pendingDeletion && HandleOps.IsMarked(handle, (byte*)header))
+        {
+            WaitForPendingDeletion(ref pendingDeletion);
+        }
+
         //Lock the object with "GCLocked" flag. New threads can`t acquire the object no more.
         //Fails if the object was deleted: the mutator zeroes the handle before marking the header as dead
-        ulong* handle = HandleTable.GetHandle(header->HandleIndex);
         if(!HandleOps.TryLock(handle, (byte*)header))
         {
             pendingDeletion = true;
@@ -549,7 +563,7 @@ internal static unsafe class GarbageCollector
         }
 
         //No mutators here. Can safely move the object. Read the length before copying: regions may overlap
-        WaitForPendingDeletion(ref pendingDeletion);
+        Debug.Assert(!pendingDeletion, "Pending deletions must be waited for before the lock");
         uint length = header->Length;
         Buffer.MemoryCopy(header, destination, length, length);
 

@@ -129,6 +129,16 @@ internal static unsafe class HandleOps
         }
     }
 
+    /// <summary>
+    /// Whether the handle points to the object and has "RSFlag": a hint that <see cref="TryLock"/> will succeed.
+    /// The object may still be deleted right after the read
+    /// </summary>
+    internal static bool IsMarked(ulong* handle, byte* expectedAddress)
+    {
+        ulong value = Volatile.Read(ref *handle);
+        return PointsTo(value, expectedAddress) && Handle.GetRSFlag(value);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool PointsTo(ulong value, byte* expectedAddress)
     {

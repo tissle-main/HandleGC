@@ -51,6 +51,9 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
   Апаратні потоки — масив у верхньому просторі після `Globals` (`Globals->GetHardwareThread(i)`).
 - Структура: `src/HandleGC` (бібліотека), `samples/HandleGC.Stress` (стрес і `--measure`), `tests/HandleGC.Tests` (xUnit,
   без паралелізму), `bench/HandleGC.Bench` (BenchmarkDotNet на реальній бібліотеці), `bench/HandleBench` (стара модель без бібліотеки).
+- Модель протоколу: `tests/HandleGC.Tests/Model` — вичерпний перебір переплетень на малих сценаріях (етап 6.4) і навмисні
+  поломки, які вона мусить знаходити. Зміна протоколу handle/safepoint у коді — змінити модель. GC ніколи не чекає safepoint,
+  тримаючи `GCLocked` (мутатор у `WaitForUnlock` не доходить до safepoint — deadlock, знайдений моделлю).
 - Доступ до об'єкта: `ObjectAccessor.Begin(handle)` → `ObjectAccess` (`Data`, `End`/`using`); fast path вбудовується, адреса дійсна
   до `End`. Між `Begin` і `End` — жодного safepoint (у Debug перевіряє `SafePoint`). `AcquireObject` — обгортка над ним.
 - `GCConfig.MarkBatchBytes` = 256 KiB (етап 9): GC удвічі менше часу чекає safepoint, ніж із 64 KiB; slow path ~0,05% звернень.
