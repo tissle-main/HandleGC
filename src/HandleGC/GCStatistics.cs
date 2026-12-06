@@ -56,6 +56,9 @@ internal static class GCStatistics
     private static long backpressureWaits;
     private static long backpressureWaitTicks;
     private static long handleTableWaits;
+    private static long regionsFreed;
+    private static long regionReservationFailures;
+    private static long edgeRegionsReturned;
 
     /// <summary>
     /// Count of <see cref="UAS.Globals.WaitForSafePoints"/> calls
@@ -109,6 +112,21 @@ internal static class GCStatistics
     /// </summary>
     internal static long HandleTableWaits => Interlocked.Read(ref handleTableWaits);
 
+    /// <summary>
+    /// Count of retired regions evacuated and freed
+    /// </summary>
+    internal static long RegionsFreed => Volatile.Read(ref regionsFreed);
+
+    /// <summary>
+    /// Count of retired regions that were walked but not evacuated: the free space was smaller than their alive bytes
+    /// </summary>
+    internal static long RegionReservationFailures => Volatile.Read(ref regionReservationFailures);
+
+    /// <summary>
+    /// Count of free regions returned from the edge of the allocation heap to the free space
+    /// </summary>
+    internal static long EdgeRegionsReturned => Volatile.Read(ref edgeRegionsReturned);
+
     internal static void Reset()
     {
         Volatile.Write(ref safePointWaits, 0);
@@ -125,6 +143,9 @@ internal static class GCStatistics
         Interlocked.Exchange(ref backpressureWaits, 0);
         Interlocked.Exchange(ref backpressureWaitTicks, 0);
         Interlocked.Exchange(ref handleTableWaits, 0);
+        Volatile.Write(ref regionsFreed, 0);
+        Volatile.Write(ref regionReservationFailures, 0);
+        Volatile.Write(ref edgeRegionsReturned, 0);
     }
 
     /// <summary>
@@ -191,6 +212,30 @@ internal static class GCStatistics
     {
         Interlocked.Increment(ref backpressureWaits);
         Interlocked.Add(ref backpressureWaitTicks, ticks);
+    }
+
+    /// <summary>
+    /// Records the result of one attempt to collect a retired region. GC thread only
+    /// </summary>
+    /// <param name="freed">True if the region was evacuated and freed, false if there was no space for its alive objects</param>
+    internal static void AddRegionCollection(bool freed)
+    {
+        if(freed)
+        {
+            Volatile.Write(ref regionsFreed, regionsFreed + 1);
+        }
+        else
+        {
+            Volatile.Write(ref regionReservationFailures, regionReservationFailures + 1);
+        }
+    }
+
+    /// <summary>
+    /// Records regions returned from the edge of the allocation heap. GC thread only
+    /// </summary>
+    internal static void AddEdgeRegionsReturned(long count)
+    {
+        Volatile.Write(ref edgeRegionsReturned, edgeRegionsReturned + count);
     }
 
     /// <summary>

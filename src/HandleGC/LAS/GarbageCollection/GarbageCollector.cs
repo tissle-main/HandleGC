@@ -191,17 +191,29 @@ internal static unsafe class GarbageCollector
     /// Collect all retired allocation regions
     /// </summary>
     /// <returns>False if some region could not be collected because there is no space in the global heap</returns>
+    /// <remarks>
+    /// Regions are collected from the edge of the heap (the lowest one, next to the free space) inward.
+    /// Evacuation takes the free space between the heaps (the global heap grows), and only a freed edge region gives it back
+    /// (<see cref="AllocationHeap.ReturnEdgeRegions"/>): a region freed inside the heap is reused by mutators, but the gap
+    /// stays smaller. Evacuating the edge region costs its alive bytes and returns a whole region, so walking from the edge
+    /// keeps the gap. Walking from the far end spent the gap on inner regions; under overload the gap reached zero, every
+    /// region failed its reservation, and the GC spun on them while mutators waited or got <see cref="OutOfMemoryException"/>
+    /// (measured, docs/results). Mutators take free regions from the far end, which also leaves the edge to the GC.
+    /// Regions added or returned during the walk are skipped: a returned region reads as Active
+    /// </remarks>
     internal static bool CollectAllocationHeap()
     {
         CheckGCThread();
         bool success = true;
-        for(ulong pageIndex = 1; pageIndex <= AllocationHeap.PageCount; pageIndex++)
+        for(ulong pageIndex = AllocationHeap.PageCount; pageIndex >= 1; pageIndex--)
         {
             //Acquire: objects and "allocatedSize" written before retiring are visible after reading the state
             AllocationRegionHeader* header = AllocationHeap.GetRegion(pageIndex);
-            if(AllocationRegionHeader.ReadState(header) is AllocationRegionState.Retired && !CollectAllocationRegion(header))
+            if(AllocationRegionHeader.ReadState(header) is AllocationRegionState.Retired)
             {
-                success = false;
+                bool freed = CollectAllocationRegion(header);
+                GCStatistics.AddRegionCollection(freed);
+                success &= freed;
             }
         }
         return success;

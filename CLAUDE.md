@@ -51,10 +51,12 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 
 - `bench/HandleGC.Bench` — ціна доступу (Direct / Handle / HandleCached / Acquire) на списку, дереві, хеш-таблиці.
   BenchmarkDotNet — `0.16.0-preview`: 0.15.x не знає net11.0.
-- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|all [--threads N] [--step-seconds S]` — довгі прогони,
+- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|all [--threads N] [--step-seconds S]` — довгі прогони,
   друкують Markdown-таблиці. Мутаторів за замовчуванням — половина логічних процесорів: інакше ОС витісняє мутатори
   й safepoint'и чекають цілий квант.
 - Результати — у `docs/results/YYYY-MM-DD-<машина>.md`, з описом заліза. Перші (`2026-12-06-aspire-a515-57.md`): handle коштує
   1,6–2,9×; один GC-потік встигає за ~650–1 450 МіБ/с (великий розкид між прогонами).
 - Зворотний тиск є і для регіонів, і для таблиці handle: без вільного chunk'а мутатор чекає цикл GC (`GCThread.WaitForCycle`),
   OOM — лише коли повний цикл нічого не звільнив або GC-потік не працює.
+- `CollectAllocationHeap` евакуює регіони **від краю** (`PageCount` → 1): інакше внутрішні регіони витрачають проміжок між
+  купами, крайові не звільняються, і під перевантаженням виникає livelock (`EvacuationOrderTests`, режим `--measure overload`).

@@ -185,6 +185,7 @@ internal static unsafe class AllocationHeap
                 break;
             }
             Volatile.Write(ref UpperAddressSpace.Globals->allocationHeapSize, heapSize - AllocationRegionSize);
+            GCStatistics.AddEdgeRegionsReturned(1);
             returned = true;
         }
         ExitLock();

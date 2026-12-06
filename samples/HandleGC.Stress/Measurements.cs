@@ -53,6 +53,12 @@ internal static unsafe class Measurements
     internal static double StepSeconds = 3;
 
     /// <summary>
+    /// Live fractions and total target rates (MiB/s, 0 = no limit) of the overload measurement
+    /// </summary>
+    internal static double[] Fractions = [0.1];
+    internal static double[] Rates = [972, 2187, 0];
+
+    /// <summary>
     /// Per-mutator counters on separate cache lines
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 128)]
@@ -100,6 +106,9 @@ internal static unsafe class Measurements
                 break;
             case "memory":
                 Memory();
+                break;
+            case "overload":
+                Overload();
                 break;
             case "all":
                 AllocationRate();
@@ -235,6 +244,67 @@ internal static unsafe class Measurements
         double covariance = samples.Sum(sample => (sample.X - meanX) * (sample.Y - meanY));
         double variance = samples.Sum(sample => (sample.X - meanX) * (sample.X - meanX));
         return variance == 0 ? 0 : covariance / variance;
+    }
+
+    /// <summary>
+    /// Diagnostics of the GC under overload: where the region phase spends its time. Every point starts a fresh runtime
+    /// </summary>
+    private static void Overload()
+    {
+        Console.WriteLine();
+        Console.WriteLine($"### Overload diagnostics ({Threads} mutators, {StepSeconds} s per point)");
+        Console.WriteLine();
+        Console.WriteLine("| Live | Target, MiB/s | Achieved, MiB/s | Moved, MiB/s | GC cycles/s | Regions freed/s | Failed reservations/s | Edge regions returned/s | " +
+            "GC time: regions / handles / dead count / compaction | Free space avg, MiB | Allocation heap avg, MiB | Retired avg |");
+        Console.WriteLine("|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|");
+        foreach(double fraction in Fractions)
+        {
+            foreach(double rate in Rates)
+            {
+                StartChurn(Threads, fraction, LiveObjects / Threads, 64 * 1024, lowerSpaceMiB: 1024, rate);
+                Thread.Sleep(TimeSpan.FromSeconds(StepSeconds));
+
+                long startBytes = TotalBytes();
+                long startMoved = GCStatistics.MovedBytes;
+                long startCycles = GCThread.CompletedCycles;
+                long startFreed = GCStatistics.RegionsFreed;
+                long startFailed = GCStatistics.RegionReservationFailures;
+                long startEdge = GCStatistics.EdgeRegionsReturned;
+                long[] startPhases = PhaseTicks();
+                long start = Stopwatch.GetTimestamp();
+                double freeSum = 0, heapSum = 0, retiredSum = 0;
+                int samples = 0;
+                while(Stopwatch.GetElapsedTime(start).TotalSeconds < StepSeconds)
+                {
+                    freeSum += LowerAddressSpace.FreeSpace / MiB;
+                    heapSum += Volatile.Read(ref UpperAddressSpace.Globals->allocationHeapSize) / MiB;
+                    int retired = 0;
+                    ulong regions = AllocationHeap.PageCount;
+                    for(ulong index = 1; index <= regions; index++)
+                    {
+                        retired += AllocationHeapState(index) is AllocationRegionState.Retired ? 1 : 0;
+                    }
+                    retiredSum += retired;
+                    samples++;
+                    Thread.Sleep(10);
+                }
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                double seconds = (double)elapsed / Stopwatch.Frequency;
+                string phases = string.Join(" / ", PhaseTicks().Zip(startPhases, (end, begin) => ((double)(end - begin) / elapsed).ToString("P0", CultureInfo.InvariantCulture)));
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"| {fraction:P0} | {(rate == 0 ? "unlimited" : rate.ToString("N0", CultureInfo.InvariantCulture))} | {(TotalBytes() - startBytes) / MiB / seconds:N0} | " +
+                    $"{(GCStatistics.MovedBytes - startMoved) / MiB / seconds:N0} | {(GCThread.CompletedCycles - startCycles) / seconds:N1} | " +
+                    $"{(GCStatistics.RegionsFreed - startFreed) / seconds:N0} | {(GCStatistics.RegionReservationFailures - startFailed) / seconds:N0} | " +
+                    $"{(GCStatistics.EdgeRegionsReturned - startEdge) / seconds:N0} | {phases} | {freeSum / samples:N0} | {heapSum / samples:N0} | {retiredSum / samples:N0} |"));
+                StopChurn();
+                ReportOutOfMemory();
+            }
+        }
+    }
+
+    private static AllocationRegionState AllocationHeapState(ulong index)
+    {
+        return AllocationRegionHeader.ReadState(AllocationHeap.GetRegion(index));
     }
 
     #endregion
