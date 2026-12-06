@@ -4,12 +4,22 @@ namespace HandleGC.UAS.Handles;
 
 internal static unsafe class Handle
 {
-    private const ulong AddressMask    = 0b00000000_00000000_01111111_11111111_11111111_11111111_11111111_11111111;
-    private const ulong UsageCountMask = 0b00111111_11111111_10000000_00000000_00000000_00000000_00000000_00000000;
-    private const ulong GCLockedMask   = 0b01000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000;
-    private const ulong RSFlagMask     = 0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000;
+    internal const ulong AddressMask    = 0b00000000_00000000_01111111_11111111_11111111_11111111_11111111_11111111;
+    internal const ulong UsageCountMask = 0b00111111_11111111_10000000_00000000_00000000_00000000_00000000_00000000;
+    internal const ulong GCLockedMask   = 0b01000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000;
+    internal const ulong RSFlagMask     = 0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000;
     private const int AddressLength = 47;
     private const int UsageCountShift = AddressLength;
+
+    /// <summary>
+    /// Value that adds one to the usage count when added to the handle word
+    /// </summary>
+    internal const ulong UsageOne = 1UL << UsageCountShift;
+
+    /// <summary>
+    /// Maximal value of the 15-bit usage count
+    /// </summary>
+    internal const ulong MaxUsageCount = UsageCountMask >> UsageCountShift;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static byte* GetObjectAddress(ulong handle)

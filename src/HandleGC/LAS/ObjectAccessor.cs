@@ -1,4 +1,5 @@
 ﻿using HandleGC.UAS.Handles;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace HandleGC.LAS;
@@ -19,44 +20,42 @@ internal static unsafe class ObjectAccessor
     /// </remarks>
     internal static void AcquireObject(ulong* handle, delegate*<byte*, void> action)
     {
-        ulong handleLocal = *handle;
-        if(!Handle.GetRSFlag(handleLocal))
+        while(true)
         {
-            //"Fast path"
-            //If "Require Sync" flag is not set, then GC is not planning to move this object, so we can access it directly
-            action(Handle.GetObjectAddress(handleLocal) + ObjectHeader.Size);
-        }
-        else
-        {
-            ulong newHandle;
-            do
+            ulong value = Volatile.Read(ref *handle);
+            if(!Handle.GetRSFlag(value))
             {
-                handleLocal = *handle;
-                if(Handle.GetGCLocked(handleLocal))
-                {
-                    //If "GCLocked" is set, then GC is moving this object, so we need to wait untill it done
-                    while(Handle.GetGCLocked(*handle))
-                    {
-                        Thread.SpinWait(10);
-                    }
-
-                    //After moving, fast path is available again
-                    action(Handle.GetObjectAddress(*handle) + ObjectHeader.Size);
-                    return;
-                }
-
-                //If "RSFlag" is set, but "GCLocked" is not - GC is planning to move this object. We need to access it through atomic counter
-                newHandle = Handle.SetUsageCount(handleLocal, Handle.GetUsageCount(handleLocal) + 1);
+                //"Fast path"
+                //GC is not planning to move this object. Address is valid until the next safepoint: after setting "RSFlag"
+                //the GC waits for every mutator to reach a safepoint before locking the object
+                action(Handle.GetObjectAddress(value) + ObjectHeader.Size);
+                return;
             }
-            while(Interlocked.CompareExchange(ref *handle, newHandle, handleLocal) != handleLocal);
-            action(Handle.GetObjectAddress(handleLocal) + ObjectHeader.Size);
-            do
+            if(Handle.GetGCLocked(value))
             {
-                //Release through atomic counter
-                handleLocal = *handle;
-                newHandle = Handle.SetUsageCount(handleLocal, Handle.GetUsageCount(handleLocal) - 1);
+                //GC is moving this object. Wait until it is done, then read the handle again:
+                //the GC may set "RSFlag" again right after publishing, so the fast path is not guaranteed
+                WaitForUnlock(handle);
+                continue;
             }
-            while(Interlocked.CompareExchange(ref *handle, newHandle, handleLocal) != handleLocal);
+            if(Handle.GetUsageCount(value) == Handle.MaxUsageCount)
+            {
+                //Overflow guard: incrementing would carry into "GCLocked"
+                Thread.SpinWait(1);
+                continue;
+            }
+
+            //"Slow path"
+            //"RSFlag" is set, but "GCLocked" is not - GC is planning to move this object. Access it through the atomic counter.
+            //CAS fails if anything changed (GC locked the handle, object was moved), then we start over.
+            //After success the GC can still lock the handle, but it waits until the counter becomes zero before copying
+            if(Interlocked.CompareExchange(ref *handle, value + Handle.UsageOne, value) != value)
+            {
+                continue;
+            }
+            action(Handle.GetObjectAddress(value) + ObjectHeader.Size);
+            HandleOps.DecrementUsage(handle);
+            return;
         }
     }
 
@@ -65,51 +64,41 @@ internal static unsafe class ObjectAccessor
     /// </summary>
     /// <param name="handle">Handle of the object</param>
     /// <remarks>
-    /// Method is thread-safe, but handle must have no other mutators by the call of this method
+    /// Method is thread-safe, but handle must have no other mutators by the call of this method (guaranteed by ownership)
     /// </remarks>
     internal static void DeleteObject(ulong* handle)
     {
-        if(!Handle.GetRSFlag(*handle))
+        while(true)
         {
-            //"Fast path"
-            //If "Require Sync" flag is not set, then GC is not planning to move this object, so we can delete it
-            Delete(handle);
-        }
-        else
-        {
-            ulong newHandle;
-            ulong handleLocal;
-            do
+            ulong value = Volatile.Read(ref *handle);
+            if(Handle.GetGCLocked(value))
             {
-                handleLocal = *handle;
-                if(Handle.GetGCLocked(handleLocal))
-                {
-                    //If "GCLocked" is set, then GC is moving this object, so we need to wait untill it done
-                    while(Handle.GetGCLocked(*handle))
-                    {
-                        Thread.SpinWait(10);
-                    }
-
-                    //After moving, fast path is available again
-                    Delete(handle);
-                    return;
-                }
-
-                //If "RSFlag" is set, but "GCLocked" is not - GC is planning to move this object. We need to delete it through atomic counter
-                newHandle = Handle.SetUsageCount(handleLocal, Handle.GetUsageCount(handleLocal) + 1);
+                //GC is copying the object right now. After the unlock the handle has the new address
+                WaitForUnlock(handle);
+                continue;
             }
-            while(Interlocked.CompareExchange(ref *handle, newHandle, handleLocal) != handleLocal);
-            Delete(handle);
+            Debug.Assert(Handle.GetUsageCount(value) == 0, "Object is deleted while other mutators use it");
 
-            //Release through atomic counter is not required, because handle has already been deleted 
+            //Zero the handle first. After that the GC cannot lock the object: "TryLock" sees another address.
+            //CAS fails if the GC set "RSFlag" or locked the handle in the meantime, then we read it again
+            byte* address = Handle.GetObjectAddress(value);
+            if(Interlocked.CompareExchange(ref *handle, 0, value) != value)
+            {
+                continue;
+            }
+
+            //Must be the last write of the mutator to the object memory
+            ((ObjectHeader*)address)->Alive = false;
+            return;
         }
+    }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void Delete(ulong* handle)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WaitForUnlock(ulong* handle)
+    {
+        while(Handle.GetGCLocked(Volatile.Read(ref *handle)))
         {
-            ObjectHeader* header = (ObjectHeader*)Handle.GetObjectAddress(*handle);
-            header->Alive = false;
-            *handle = 0;
+            Thread.SpinWait(10);
         }
     }
 }

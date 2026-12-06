@@ -107,7 +107,7 @@ internal unsafe struct HandleTableChunk(ulong* firstHandle, uint firstHandleInde
         int localHandleIndex = BitOperations.TrailingZeroCount(freeHandleBitmap);
         uint globalHandleIndex = firstHandleIndex + (uint)localHandleIndex;
 
-        HandleTable.SetObjectAddress(globalHandleIndex, objAddress);
+        HandleTable.InitSlot(globalHandleIndex, objAddress);
         freeHandleBitmap &= ~(1UL << localHandleIndex);
 
         return globalHandleIndex;
