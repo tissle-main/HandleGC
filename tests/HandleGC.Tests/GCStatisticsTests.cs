@@ -1,5 +1,6 @@
 ﻿using HandleGC.LAS.GarbageCollection;
 using HandleGC.UAS;
+using HandleGC.UAS.Handles;
 using System.Diagnostics;
 
 namespace HandleGC.Tests;
@@ -79,6 +80,23 @@ public sealed unsafe class GCStatisticsTests : IDisposable
         Assert.Equal(0, GCStatistics.SafePointWaits);
         Assert.Equal(0, GCStatistics.SafePointHistogram.Count);
         Assert.Equal(0, GCStatistics.MovedObjects);
+    }
+
+    [Fact]
+    public void TakingChunk_CountsReservationAndFreeHandles()
+    {
+        Runtime.Init(new GCConfig { MutatorThreadCount = 1 });
+        HardwareThread* hthread = UpperAddressSpace.Globals->GetHardwareThread(0);
+
+        //The initial chunk is given by "Init"; the next handle takes a fresh chunk with all handles free
+        for(uint index = 0; index <= HandleTableChunk.HandleCount; index++)
+        {
+            hthread->GCNew(16, out bool success);
+            Assert.True(success);
+        }
+        Assert.Equal(1, GCStatistics.ChunkReservations);
+        Assert.Equal((long)HandleTableChunk.HandleCount, GCStatistics.ReservedFreeHandles);
+        Assert.True(GCStatistics.ChunkReservationTicks >= 0);
     }
 
     [Fact]

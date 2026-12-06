@@ -8,7 +8,7 @@ using System.Globalization;
 //Stress test with self-checking objects (stage 6.2).
 //Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB]
 //Live slots default to 48000 in total, split between the mutators.
-//Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]
+//Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]
 GCConfig config = new() { MutatorThreadCount = Environment.ProcessorCount, GCIdleWaitMilliseconds = 0 };
 double durationSeconds = double.PositiveInfinity;
 int seed = Environment.TickCount;
@@ -62,7 +62,7 @@ catch(Exception exception) when(exception is FormatException or IndexOutOfRangeE
 {
     Console.Error.WriteLine(exception.Message);
     Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB]");
-    Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]");
+    Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]");
     return 1;
 }
 if(measure is not null)

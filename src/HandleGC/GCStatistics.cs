@@ -60,6 +60,9 @@ internal static class GCStatistics
     private static long regionsFreed;
     private static long regionReservationFailures;
     private static long edgeRegionsReturned;
+    private static long chunkReservations;
+    private static long chunkReservationTicks;
+    private static long reservedFreeHandles;
 
     /// <summary>
     /// Count of <see cref="UAS.Globals.WaitForSafePoints"/> calls
@@ -144,6 +147,9 @@ internal static class GCStatistics
         Interlocked.Exchange(ref backpressureWaits, 0);
         Interlocked.Exchange(ref backpressureWaitTicks, 0);
         Interlocked.Exchange(ref handleTableWaits, 0);
+        Interlocked.Exchange(ref chunkReservations, 0);
+        Interlocked.Exchange(ref chunkReservationTicks, 0);
+        Interlocked.Exchange(ref reservedFreeHandles, 0);
         Volatile.Write(ref regionsFreed, 0);
         Volatile.Write(ref regionReservationFailures, 0);
         Volatile.Write(ref edgeRegionsReturned, 0);
@@ -237,6 +243,36 @@ internal static class GCStatistics
     internal static void AddEdgeRegionsReturned(long count)
     {
         Volatile.Write(ref edgeRegionsReturned, edgeRegionsReturned + count);
+    }
+
+    /// <summary>
+    /// Count of chunks taken by mutators (<see cref="UAS.Handles.HandleTableBitmap.ReserveFreeChunk"/> succeeded)
+    /// </summary>
+    internal static long ChunkReservations => Interlocked.Read(ref chunkReservations);
+
+    /// <summary>
+    /// Total time of <see cref="UAS.Handles.HandleTableBitmap.ReserveFreeChunk"/> calls, successful or not, in <see cref="Stopwatch"/> ticks
+    /// </summary>
+    internal static long ChunkReservationTicks => Interlocked.Read(ref chunkReservationTicks);
+
+    /// <summary>
+    /// Total count of free handles in the taken chunks: divided by <see cref="ChunkReservations"/> it is the allocations per chunk
+    /// </summary>
+    internal static long ReservedFreeHandles => Interlocked.Read(ref reservedFreeHandles);
+
+    /// <summary>
+    /// Records a search for a free chunk. Thread-safe. Called once per chunk, not per allocation
+    /// </summary>
+    /// <param name="ticks">Time of the search</param>
+    /// <param name="freeHandles">Free handles of the taken chunk, or -1 if no chunk was found</param>
+    internal static void AddChunkReservation(long ticks, int freeHandles)
+    {
+        Interlocked.Add(ref chunkReservationTicks, ticks);
+        if(freeHandles >= 0)
+        {
+            Interlocked.Increment(ref chunkReservations);
+            Interlocked.Add(ref reservedFreeHandles, freeHandles);
+        }
     }
 
     /// <summary>

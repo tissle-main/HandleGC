@@ -41,6 +41,14 @@ internal unsafe struct HandleTableChunk(ulong* firstHandle, uint firstHandleInde
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => freeHandleBitmap == 0;
     }
+    /// <summary>
+    /// Count of free handles as of the last <see cref="Scan"/> or <see cref="Allocate"/>
+    /// </summary>
+    internal readonly int FreeCount
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => BitOperations.PopCount(freeHandleBitmap);
+    }
     internal readonly uint ChunkIndex
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

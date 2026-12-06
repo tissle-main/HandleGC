@@ -117,6 +117,9 @@ internal static unsafe class Measurements
             case "overload":
                 Overload();
                 break;
+            case "chunks":
+                Chunks();
+                break;
             case "all":
                 AllocationRate();
                 Latency();
@@ -124,7 +127,7 @@ internal static unsafe class Measurements
                 Memory();
                 break;
             default:
-                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory or all");
+                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks or all");
                 return 1;
         }
         return 0;
@@ -303,6 +306,48 @@ internal static unsafe class Measurements
                     $"{(GCStatistics.MovedBytes - startMoved) / MiB / seconds:N0} | {(GCThread.CompletedCycles - startCycles) / seconds:N1} | " +
                     $"{(GCStatistics.RegionsFreed - startFreed) / seconds:N0} | {(GCStatistics.RegionReservationFailures - startFailed) / seconds:N0} | " +
                     $"{(GCStatistics.EdgeRegionsReturned - startEdge) / seconds:N0} | {phases} | {freeSum / samples:N0} | {heapSum / samples:N0} | {retiredSum / samples:N0} |"));
+                StopChurn();
+                ReportOutOfMemory();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fragmentation of the handle table: how many handles a taken chunk gives and what taking it costs the mutators
+    /// </summary>
+    private static void Chunks()
+    {
+        Console.WriteLine();
+        Console.WriteLine($"### Handle table chunks ({Threads} mutators, {StepSeconds} s per point)");
+        Console.WriteLine();
+        Console.WriteLine("| Live | Target, MiB/s | Achieved, MiB/s | Allocations/s | Chunks taken/s | Free handles per taken chunk | " +
+            "Search mean | Mutator time in search | Handle table waits |");
+        Console.WriteLine("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        foreach(double fraction in Fractions)
+        {
+            foreach(double rate in Rates)
+            {
+                StartChurn(Threads, fraction, LiveObjects / Threads, DefaultMarkBatchBytes, lowerSpaceMiB: 1024, rate);
+                Thread.Sleep(TimeSpan.FromSeconds(StepSeconds));
+
+                long startBytes = TotalBytes();
+                long startObjects = TotalObjects();
+                long startReservations = GCStatistics.ChunkReservations;
+                long startTicks = GCStatistics.ChunkReservationTicks;
+                long startFree = GCStatistics.ReservedFreeHandles;
+                long startWaits = GCStatistics.HandleTableWaits;
+                long start = Stopwatch.GetTimestamp();
+                Thread.Sleep(TimeSpan.FromSeconds(StepSeconds));
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                double seconds = (double)elapsed / Stopwatch.Frequency;
+                long reservations = GCStatistics.ChunkReservations - startReservations;
+                long ticks = GCStatistics.ChunkReservationTicks - startTicks;
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"| {fraction:P0} | {(rate == 0 ? "unlimited" : rate.ToString("N0", CultureInfo.InvariantCulture))} | {(TotalBytes() - startBytes) / MiB / seconds:N0} | " +
+                    $"{(TotalObjects() - startObjects) / seconds:N0} | {reservations / seconds:N0} | " +
+                    $"{(reservations == 0 ? 0 : (double)(GCStatistics.ReservedFreeHandles - startFree) / reservations):N1} | " +
+                    $"{Ns(reservations == 0 ? 0 : GCStatistics.TicksToNanoseconds(ticks) / reservations)} | {(double)ticks / (elapsed * Threads):P2} | " +
+                    $"{GCStatistics.HandleTableWaits - startWaits:N0} |"));
                 StopChurn();
                 ReportOutOfMemory();
             }
@@ -833,6 +878,16 @@ internal static unsafe class Measurements
         Volatile.Write(ref counter.Bytes, counter.Bytes + objectSize);
         Volatile.Write(ref counter.Objects, counter.Objects + 1);
         return handle;
+    }
+
+    private static long TotalObjects()
+    {
+        long total = 0;
+        for(int index = 0; index < counters.Length; index++)
+        {
+            total += Volatile.Read(ref counters[index].Objects);
+        }
+        return total;
     }
 
     private static long TotalBytes()

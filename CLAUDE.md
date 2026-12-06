@@ -50,19 +50,21 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 - Доступ до об'єкта: `ObjectAccessor.Begin(handle)` → `ObjectAccess` (`Data`, `End`/`using`); fast path вбудовується, адреса дійсна
   до `End`. Між `Begin` і `End` — жодного safepoint (у Debug перевіряє `SafePoint`). `AcquireObject` — обгортка над ним.
 - `GCConfig.MarkBatchBytes` = 256 KiB (етап 9): GC удвічі менше часу чекає safepoint, ніж із 64 KiB; slow path ~0,05% звернень.
-- Лічильники для вимірювань — `GCStatistics` (завжди ввімкнені, лише на шляхах очікування/копіювання, не на доступі до об'єкта).
+- Лічильники для вимірювань — `GCStatistics` (завжди ввімкнені, лише на шляхах очікування/копіювання та зміни chunk'а handle, не на доступі до об'єкта).
 
 ## Вимірювання
 
 - `bench/HandleGC.Bench` — ціна доступу (Direct / Handle / HandleCached / Acquire) на списку, дереві, хеш-таблиці.
   BenchmarkDotNet — `0.16.0-preview`: 0.15.x не знає net11.0.
-- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|all [--threads N] [--step-seconds S]` — довгі прогони,
+- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|all [--threads N] [--step-seconds S]` — довгі прогони,
   друкують Markdown-таблиці. Мутаторів за замовчуванням — половина логічних процесорів: інакше ОС витісняє мутатори
   й safepoint'и чекають цілий квант.
 - Результати — у `docs/results/YYYY-MM-DD-<машина>.md`, з описом заліза. Перші (`2026-12-06-aspire-a515-57.md`): handle коштує
   1,6–2,9×; один GC-потік встигав за ~650–1 450 МіБ/с;
   після порядку евакуації від краю й лічильника мертвих байтів — ~2,2 ГіБ/с. Міряти лише на вільній машині: стороннє навантаження
   витісняє мутатори й GC, і safepoint'и чекають квантів ОС.
+- Фрагментація chunk'ів handle після зворотного тиску коштує 0,05–0,7% часу мутатора (`--measure chunks`): політику вибору
+  chunk'а свідомо не змінювали; потік спершу пересканує власний chunk, тож бере новий рідко.
 - Зворотний тиск є і для регіонів, і для таблиці handle: без вільного chunk'а мутатор чекає цикл GC (`GCThread.WaitForCycle`),
   OOM — лише коли повний цикл нічого не звільнив або GC-потік не працює.
 - `CollectAllocationHeap` евакуює регіони **від краю** (`PageCount` → 1): інакше внутрішні регіони витрачають проміжок між

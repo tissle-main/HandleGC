@@ -1,4 +1,5 @@
 ﻿using HandleGC.LAS.GarbageCollection;
+using System.Diagnostics;
 
 namespace HandleGC.UAS.Handles;
 
@@ -41,12 +42,17 @@ internal static unsafe class HandleAllocator
                 }
             }
 
+            long start = Stopwatch.GetTimestamp();
             HandleTableChunk chunk = HandleTableBitmap.ReserveFreeChunk(self, out success);
             if(success)
             {
+                //A free chunk has at least one free handle: handles of an unowned chunk are only released
+                chunk.Scan();
+                GCStatistics.AddChunkReservation(Stopwatch.GetTimestamp() - start, chunk.FreeCount);
                 *handleTableChunk = chunk;
                 continue;
             }
+            GCStatistics.AddChunkReservation(Stopwatch.GetTimestamp() - start, -1);
 
             //The thread owns no chunk now (see "ReserveFreeChunk"): the full one is left to the GC.
             //It must not be used again, because the GC may free it and another thread may take it
