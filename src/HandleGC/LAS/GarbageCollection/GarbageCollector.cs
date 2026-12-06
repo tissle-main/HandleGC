@@ -10,8 +10,6 @@ namespace HandleGC.LAS.GarbageCollection;
 /// </summary>
 internal static unsafe class GarbageCollector
 {
-    internal const uint MarkObjectCount = 5;
-
     /// <summary>
     /// Clears global heap by placing all alive objects sequentially from left
     /// </summary>
@@ -33,7 +31,7 @@ internal static unsafe class GarbageCollector
         }
         while(startAddress < endAddress)
         {
-            //Set "RSFlag" to a few forward objects, forcing other threads to access objects through atomic counter
+            //Set "RSFlag" to the next batch of objects, forcing other threads to access them through atomic counter
             byte* batchEndAddress = MarkBatch(startAddress, endAddress);
 
             //Wait for threads to reach safe points, ensuring that no threads contain direct address of the object and using slow path
@@ -67,7 +65,7 @@ internal static unsafe class GarbageCollector
         bool pendingDeletion = false;
         while(startAddress < endAddress)
         {
-            //Set "RSFlag" to a few forward objects, forcing other threads to access objects through atomic counter
+            //Set "RSFlag" to the next batch of objects, forcing other threads to access them through atomic counter
             byte* batchEndAddress = MarkBatch(startAddress, endAddress);
 
             //Wait for threads to reach safe points, ensuring that no threads contain direct address of the object and using slow path
@@ -164,24 +162,41 @@ internal static unsafe class GarbageCollector
     }
 
     /// <summary>
-    /// Sets "RSFlag" to the alive objects from the start address until <see cref="MarkObjectCount"/> objects are marked
+    /// Sets "RSFlag" to the alive objects from the start address while their total size fits in
+    /// <see cref="GCConfig.MarkBatchBytes"/>. At least one alive object is marked, even if it is larger than the batch
     /// </summary>
     /// <param name="startAddress">Address of the first object header</param>
     /// <param name="endAddress">End of the object sequence</param>
     /// <returns>End of the batch: every alive object before it is marked or has been deleted</returns>
+    /// <remarks>
+    /// One batch costs one <see cref="Globals.WaitForSafePoints"/>, which waits for the slowest mutator,
+    /// so batches should be large
+    /// </remarks>
     private static byte* MarkBatch(byte* startAddress, byte* endAddress)
     {
-        uint markObject = 0;
+        ulong batchBytes = (ulong)Runtime.Config!.MarkBatchBytes;
+        ulong markedBytes = 0;
         byte* markAddress = startAddress;
-        while(markObject < MarkObjectCount && markAddress < endAddress)
+        while(markAddress < endAddress)
         {
             ObjectHeader* header = (ObjectHeader*)markAddress;
-            markAddress += header->Length;
+            uint length = header->Length;
+            if(!header->Alive)
+            {
+                markAddress += length;
+                continue;
+            }
+            if(markedBytes > 0 && markedBytes + length > batchBytes)
+            {
+                //Object does not fit: it starts the next batch
+                break;
+            }
+            markAddress += length;
 
             //"TrySetRS" fails if the object was deleted after reading "Alive": the handle is zero or belongs to another object
-            if(header->Alive && HandleOps.TrySetRS(UpperAddressSpace.HandleTable + header->HandleIndex, (byte*)header))
+            if(HandleOps.TrySetRS(UpperAddressSpace.HandleTable + header->HandleIndex, (byte*)header))
             {
-                markObject += 1;
+                markedBytes += length;
             }
         }
         return markAddress;

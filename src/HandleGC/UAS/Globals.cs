@@ -5,10 +5,27 @@ using System.Runtime.CompilerServices;
 
 namespace HandleGC.UAS;
 
+/// <summary>
+/// Global epoch on its own cache line. Mutators read it at every safe point, so frequently written fields
+/// (for example, <see cref="Globals.allocationHeapLock"/>) must not share the line with it
+/// </summary>
+[StructLayout(LayoutKind.Explicit, Size = 64)]
+internal struct EpochLine
+{
+    [FieldOffset(0)]
+    internal ulong value;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct Globals
 {
     #region Instance
+    /// <summary>
+    /// Safe point epoch. Only the GC thread increments it. Must stay the first field: <see cref="Globals"/>
+    /// starts on a page boundary, so the epoch occupies the whole first cache line
+    /// </summary>
+    internal EpochLine epoch;
+
     /// <summary>
     /// Array of the mutator hardware threads. Placed in the upper address space right after <see cref="Globals"/>
     /// </summary>
@@ -42,6 +59,9 @@ internal unsafe struct Globals
         {
             HardwareThread* hthread = GetHardwareThread(index);
             uint firstHandleIndex = (uint)index * HandleTableChunk.HandleCount;
+            //Thread is parked until its managed thread starts: the GC must not wait for it
+            hthread->parked = 1;
+            hthread->seenEpoch = epoch.value;
             hthread->handleTableChunk = new HandleTableChunk(UpperAddressSpace.HandleTable + firstHandleIndex, firstHandleIndex);
             HandleTableBitmap.MarkOccupied((uint)index);
             hthread->allocationRegion = AllocationHeap.TakeFreeRegion(out bool success);
@@ -65,20 +85,32 @@ internal unsafe struct Globals
     }
 
     /// <summary>
-    /// Waits until every mutator hardware thread reaches a safe point
+    /// Starts a new epoch and waits until every mutator hardware thread reaches a safe point or is parked
     /// </summary>
-    internal readonly void WaitForSafePoints()
+    /// <remarks>
+    /// Called only by the GC thread. Why it is correct:
+    /// <list type="number">
+    /// <item>The GC sets "RSFlag" with CAS, then increments the epoch with <see cref="Interlocked"/> (full fence).
+    /// Every "RSFlag" set before the call is visible to a thread that sees the new epoch</item>
+    /// <item>A mutator at a safe point reads the epoch (acquire), so all its later reads of handles see "RSFlag"
+    /// and take the slow path</item>
+    /// <item>The mutator publishes "seenEpoch" (release), so all its fast-path accesses before this safe point
+    /// are finished: no raw object address obtained through the fast path is in use anymore</item>
+    /// <item>If the GC reads "parked == 1", the <see cref="Interlocked.Exchange(ref int, int)"/> in
+    /// <see cref="HardwareThread.Unpark"/> happens later, and the following epoch read of the mutator sees
+    /// the new epoch together with "RSFlag". A parked thread holds no raw object addresses</item>
+    /// </list>
+    /// </remarks>
+    internal void WaitForSafePoints()
     {
-        for(int index = 0; index < mutatorThreadCount; index++)
-        {
-            GetHardwareThread(index)->safePointReached = false;
-        }
+        ulong target = Interlocked.Increment(ref epoch.value);
         for(int index = 0; index < mutatorThreadCount; index++)
         {
             HardwareThread* hthread = GetHardwareThread(index);
-            while(!hthread->safePointReached)
+            SpinWait spin = default;
+            while(Volatile.Read(ref hthread->parked) == 0 && Volatile.Read(ref hthread->seenEpoch) < target)
             {
-                Thread.SpinWait(10);
+                spin.SpinOnce();
             }
         }
     }

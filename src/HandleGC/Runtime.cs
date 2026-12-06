@@ -68,7 +68,20 @@ internal static unsafe class Runtime
     internal static void StartMutatorThread(HardwareThread* hthread, MutatorBody body)
     {
         EnsureInitialized();
-        Thread thread = new(() => body(hthread))
+        Thread thread = new(() =>
+        {
+            //Thread is parked from initialization until it runs, and parks again when the loop exits for any reason,
+            //so the GC never waits for a thread that is not running
+            HardwareThread.Unpark(hthread);
+            try
+            {
+                body(hthread);
+            }
+            finally
+            {
+                HardwareThread.Park(hthread);
+            }
+        })
         {
             IsBackground = true,
             Name = $"HandleGC mutator {mutatorThreads.Count}"
@@ -108,7 +121,8 @@ internal static unsafe class Runtime
             return;
         }
 
-        //GC is stopped first: it waits for mutator safe points, so mutators must still be running while it finishes
+        //GC is stopped first, so it never works on the heap while mutators exit.
+        //It does not depend on mutators to finish: exited mutator threads are parked
         Volatile.Write(ref gcStopRequested, true);
         gcThread?.Join();
         gcThread = null;

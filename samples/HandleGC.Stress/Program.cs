@@ -91,20 +91,14 @@ internal static unsafe class StressLoops
                 {
                     ObjectAccessor.DeleteObject(handle);
                 }
-                hthread->safePointReached = true;
+                HardwareThread.SafePoint(hthread);
             }
         }
         catch(OutOfMemoryException exception)
         {
+            //Runtime parks the thread after the loop exits, so the GC does not wait for it
             Console.WriteLine($"{Thread.CurrentThread.Name}: {exception.Message}");
             Volatile.Write(ref failed, true);
-
-            //Keep reporting safe points without allocating, otherwise the GC thread waits forever and shutdown hangs
-            while(!Runtime.MutatorStopRequested)
-            {
-                hthread->safePointReached = true;
-                Thread.Sleep(1);
-            }
         }
 
         static void ObjectAction(byte* obj)

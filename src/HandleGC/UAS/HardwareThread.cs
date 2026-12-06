@@ -18,10 +18,68 @@ internal unsafe delegate void MutatorBody(HardwareThread* hthread);
 [StructLayout(LayoutKind.Sequential, Size = 64)]
 internal unsafe struct HardwareThread
 {
+    #region Static
+    /// <summary>
+    /// Safe point: the thread holds no raw object addresses obtained through the fast path
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling thread</param>
+    /// <remarks>
+    /// Called by the owner thread only: at the end of each mutator loop iteration and before blocking waits.
+    /// See <see cref="Globals.WaitForSafePoints"/> for the reasoning
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void SafePoint(HardwareThread* self)
+    {
+        //Acquire: later handle reads see every "RSFlag" set before the epoch increment
+        ulong global = Volatile.Read(ref UpperAddressSpace.Globals->epoch.value);
+        if(global != self->seenEpoch)
+        {
+            //Release: all earlier fast-path accesses are done before the GC sees the new value
+            Volatile.Write(ref self->seenEpoch, global);
+        }
+    }
+
+    /// <summary>
+    /// Marks the thread as idle. The GC does not wait for a parked thread
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling thread</param>
+    /// <remarks>
+    /// After this call the thread must not touch objects until <see cref="Unpark"/>
+    /// </remarks>
+    internal static void Park(HardwareThread* self)
+    {
+        SafePoint(self);
+        Volatile.Write(ref self->parked, 1);
+    }
+
+    /// <summary>
+    /// Marks the thread as running again
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling thread</param>
+    /// <remarks>
+    /// Order is mandatory: full fence of <see cref="Interlocked.Exchange(ref int, int)"/> first, then the epoch read.
+    /// If the GC saw the thread parked and moved on, this epoch read sees the new epoch and every "RSFlag" set before it
+    /// </remarks>
+    internal static void Unpark(HardwareThread* self)
+    {
+        Interlocked.Exchange(ref self->parked, 0);
+        SafePoint(self);
+    }
+    #endregion
+
     #region Instance
     internal HandleTableChunk handleTableChunk;
     internal AllocationRegion allocationRegion;
-    internal bool safePointReached;
+
+    /// <summary>
+    /// Last epoch observed at a safe point. Written only by the owner thread
+    /// </summary>
+    internal ulong seenEpoch;
+
+    /// <summary>
+    /// 1 = thread is idle and holds no raw object addresses
+    /// </summary>
+    internal int parked;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ulong* GCNew(uint size, out bool success)
