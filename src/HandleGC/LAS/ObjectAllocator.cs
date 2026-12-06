@@ -60,7 +60,7 @@ internal static unsafe class ObjectAllocator
                     return null;
                 }
                 regionHeader->allocatedSize = allocatedSize + (uint)objectSize;
-                return UpperAddressSpace.HandleTable + header->HandleIndex;
+                return HandleTable.GetHandle(header->HandleIndex);
             }
 
             //Retire the full region before taking a new one, so the GC can collect it while this thread waits (backpressure).

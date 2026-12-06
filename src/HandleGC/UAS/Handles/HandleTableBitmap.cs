@@ -1,4 +1,6 @@
-﻿using System.Numerics;
+﻿using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace HandleGC.UAS.Handles;
 
@@ -18,6 +20,53 @@ internal static unsafe class HandleTableBitmap
     internal const uint ChunksPerWord = 64;
 
     /// <summary>
+    /// Spectre v1: chunk and word indexes are masked before every access, so even a mispredicted path reads only
+    /// inside the bitmap. Both counts are powers of two
+    /// </summary>
+    internal const uint ChunkIndexMask = (uint)ChunkCount - 1;
+    internal const uint WordIndexMask = (uint)WordCount - 1;
+
+    //Compile-time check: the constant conversion overflows (CS0221) if a count is not a power of two
+    private const byte CountsArePowersOfTwo = (byte)((ChunkCount & ChunkIndexMask) == 0 && (WordCount & WordIndexMask) == 0 ? 0 : 256);
+
+    /// <summary>
+    /// Returns the bitmap word that holds the bit of the chunk, and the mask of that bit
+    /// </summary>
+    /// <param name="chunkIndex">Chunk index. Must be less than <see cref="ChunkCount"/></param>
+    /// <param name="mask">Mask of the chunk bit in the word</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong* GetWord(uint chunkIndex, out ulong mask)
+    {
+        Debug.Assert(chunkIndex < ChunkCount, "Chunk index is outside of the bitmap");
+        chunkIndex &= ChunkIndexMask;
+        mask = 1UL << (int)(chunkIndex % ChunksPerWord);
+        return GetWordByIndex(chunkIndex / ChunksPerWord);
+    }
+
+    /// <summary>
+    /// Returns the bitmap word by its index
+    /// </summary>
+    /// <param name="wordIndex">Word index. Must be less than <see cref="WordCount"/></param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong* GetWordByIndex(uint wordIndex)
+    {
+        Debug.Assert(wordIndex < WordCount, "Word index is outside of the bitmap");
+        return (ulong*)UpperAddressSpace.HandleTableBitmap + (wordIndex & WordIndexMask);
+    }
+
+    /// <summary>
+    /// Returns the chunk by its index, with an empty free-handle bitmap
+    /// </summary>
+    /// <param name="chunkIndex">Chunk index. Must be less than <see cref="ChunkCount"/></param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static HandleTableChunk GetChunk(uint chunkIndex)
+    {
+        Debug.Assert(chunkIndex < ChunkCount, "Chunk index is outside of the bitmap");
+        uint firstHandleIndex = (chunkIndex & ChunkIndexMask) * HandleTableChunk.HandleCount;
+        return new HandleTableChunk(HandleTable.GetHandle(firstHandleIndex), firstHandleIndex);
+    }
+
+    /// <summary>
     /// Marks the corresponding chunk as reserved
     /// </summary>
     /// <param name="chunkIndex">Chunk index</param>
@@ -27,11 +76,8 @@ internal static unsafe class HandleTableBitmap
     /// </remarks>
     internal static bool MarkOccupied(uint chunkIndex)
     {
-        ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
-        (ulong wordIndex, ulong bitIndex) = ulong.DivRem(chunkIndex, ChunksPerWord);
-
-        ulong mask = 1UL << (int)bitIndex;
-        ulong previous = Interlocked.And(ref words[wordIndex], ~mask);
+        ulong* word = GetWord(chunkIndex, out ulong mask);
+        ulong previous = Interlocked.And(ref *word, ~mask);
         return (previous & mask) != 0;
     }
 
@@ -44,9 +90,8 @@ internal static unsafe class HandleTableBitmap
     /// </remarks>
     internal static void MarkFree(uint chunkIndex)
     {
-        ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
-        (ulong wordIndex, ulong bitIndex) = ulong.DivRem(chunkIndex, ChunksPerWord);
-        Interlocked.Or(ref words[wordIndex], 1UL << (int)bitIndex);
+        ulong* word = GetWord(chunkIndex, out ulong mask);
+        Interlocked.Or(ref *word, mask);
     }
 
     /// <summary>
@@ -55,9 +100,8 @@ internal static unsafe class HandleTableBitmap
     /// <param name="chunkIndex">Chunk index</param>
     internal static bool IsFree(uint chunkIndex)
     {
-        ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
-        (ulong wordIndex, ulong bitIndex) = ulong.DivRem(chunkIndex, ChunksPerWord);
-        return (Volatile.Read(ref words[wordIndex]) & (1UL << (int)bitIndex)) != 0;
+        ulong* word = GetWord(chunkIndex, out ulong mask);
+        return (Volatile.Read(ref *word) & mask) != 0;
     }
 
     /// <summary>
@@ -73,10 +117,10 @@ internal static unsafe class HandleTableBitmap
     /// </remarks>
     internal static HandleTableChunk ReserveFreeChunk(HardwareThread* self, out bool success)
     {
-        ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
         for(uint wordIndex = 0; wordIndex < WordCount; wordIndex++)
         {
-            ulong word = Volatile.Read(ref words[wordIndex]);
+            ulong* wordAddress = GetWordByIndex(wordIndex);
+            ulong word = Volatile.Read(ref *wordAddress);
             while(word != 0)
             {
                 uint localChunkIndex = (uint)BitOperations.TrailingZeroCount(word);
@@ -86,13 +130,12 @@ internal static unsafe class HandleTableBitmap
                 Volatile.Write(ref self->ownedChunkIndex, globalChunkIndex);
                 if(MarkOccupied(globalChunkIndex))
                 {
-                    uint globalHandleIndex = globalChunkIndex * HandleTableChunk.HandleCount;
                     success = true;
-                    return new HandleTableChunk(UpperAddressSpace.HandleTable + globalHandleIndex, globalHandleIndex);
+                    return GetChunk(globalChunkIndex);
                 }
 
                 //Another thread took it: try other chunks of the same word
-                word = Volatile.Read(ref words[wordIndex]);
+                word = Volatile.Read(ref *wordAddress);
             }
         }
 

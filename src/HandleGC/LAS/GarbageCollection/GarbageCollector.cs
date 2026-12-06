@@ -247,12 +247,11 @@ internal static unsafe class GarbageCollector
     internal static void CollectHandleTable()
     {
         CheckGCThread();
-        ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
         Globals* globals = UpperAddressSpace.Globals;
         for(uint wordIndex = 0; wordIndex < HandleTableBitmap.WordCount; wordIndex++)
         {
             //Bits 0 are occupied chunks: walk all of them
-            ulong occupied = ~Volatile.Read(ref words[wordIndex]);
+            ulong occupied = ~Volatile.Read(ref *HandleTableBitmap.GetWordByIndex(wordIndex));
             while(occupied != 0)
             {
                 uint localChunkIndex = (uint)BitOperations.TrailingZeroCount(occupied);
@@ -263,8 +262,7 @@ internal static unsafe class GarbageCollector
                 {
                     continue;
                 }
-                uint globalHandleIndex = globalChunkIndex * HandleTableChunk.HandleCount;
-                HandleTableChunk chunk = new(UpperAddressSpace.HandleTable + globalHandleIndex, globalHandleIndex);
+                HandleTableChunk chunk = HandleTableBitmap.GetChunk(globalChunkIndex);
                 if(chunk.Scan())
                 {
                     HandleTableBitmap.MarkFree(globalChunkIndex);
@@ -306,7 +304,7 @@ internal static unsafe class GarbageCollector
             markAddress += length;
 
             //"TrySetRS" fails if the object was deleted after reading "Alive": the handle is zero or belongs to another object
-            if(HandleOps.TrySetRS(UpperAddressSpace.HandleTable + header->HandleIndex, (byte*)header))
+            if(HandleOps.TrySetRS(HandleTable.GetHandle(header->HandleIndex), (byte*)header))
             {
                 markedBytes += length;
             }
@@ -352,7 +350,7 @@ internal static unsafe class GarbageCollector
 
         //Lock the object with "GCLocked" flag. New threads can`t acquire the object no more.
         //Fails if the object was deleted: the mutator zeroes the handle before marking the header as dead
-        ulong* handle = UpperAddressSpace.HandleTable + header->HandleIndex;
+        ulong* handle = HandleTable.GetHandle(header->HandleIndex);
         if(!HandleOps.TryLock(handle, (byte*)header))
         {
             pendingDeletion = true;

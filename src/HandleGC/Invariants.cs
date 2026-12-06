@@ -99,10 +99,9 @@ internal static unsafe class Invariants
 
         //2, 5. Handles: no flags between collections, address inside a heap, and in quiescent mode a bijection with alive objects
         long usedHandles = 0;
-        ulong handleCount = HandleTableBitmap.ChunkCount * HandleTableChunk.HandleCount;
-        for(ulong index = 0; index < handleCount; index++)
+        for(uint index = 0; index < HandleTable.HandleCount; index++)
         {
-            ulong value = Volatile.Read(ref UpperAddressSpace.HandleTable[index]);
+            ulong value = Volatile.Read(ref *HandleTable.GetHandle(index));
             if(value == 0)
             {
                 continue;
@@ -158,7 +157,7 @@ internal static unsafe class Invariants
                 alive++;
                 if(quiescent)
                 {
-                    ulong value = UpperAddressSpace.HandleTable[header->HandleIndex];
+                    ulong value = *HandleTable.GetHandle(header->HandleIndex);
                     if(Handle.GetObjectAddress(value) != address)
                     {
                         Fail($"{area}: alive object at {(nuint)address:X} {header->ToString()} is not referenced by its handle: {DescribeHandle(value)}");

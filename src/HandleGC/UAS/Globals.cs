@@ -58,13 +58,12 @@ internal unsafe struct Globals
         for(int index = 0; index < threadCount; index++)
         {
             HardwareThread* hthread = GetHardwareThread(index);
-            uint firstHandleIndex = (uint)index * HandleTableChunk.HandleCount;
             //Thread is parked until its managed thread starts: the GC must not wait for it
             hthread->parked = 1;
             hthread->seenEpoch = epoch.value;
             hthread->ownedChunkIndex = (uint)index;
             HandleTableBitmap.MarkOccupied((uint)index);
-            hthread->handleTableChunk = new HandleTableChunk(UpperAddressSpace.HandleTable + firstHandleIndex, firstHandleIndex);
+            hthread->handleTableChunk = HandleTableBitmap.GetChunk((uint)index);
             hthread->allocationRegion = AllocationHeap.TakeFreeRegion(out bool success);
             if(!success)
             {

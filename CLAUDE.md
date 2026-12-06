@@ -1,7 +1,7 @@
 # HandleGC — контекст для Claude Code
 
 Дослідницький прототип GC для ОС із програмною ізоляцією процесів (SIP OS, ідея з Microsoft Singularity).
-C# / .NET (`net10.0`, `AllowUnsafeBlocks`). Автор працює лише з .NET.
+C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з .NET.
 Спілкування — українською. Коментарі й XML-документація в коді — англійською, як у наявному коді.
 
 **Детальний покроковий план робіт: `docs/PLAN.md`.** Працювати по етапах, по черзі, з окремим комітом
@@ -33,6 +33,9 @@ C# / .NET (`net10.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 - `LAS/` — нижній адресний простір (купи, алокатор, GC); `UAS/` — верхній (`Globals`, апаратні потоки,
   HandleTable, bitmap chunk'ів).
 - `HandleTableBitmap`: **біт 1 = chunk вільний**; `MarkOccupied` скидає біт.
+- Spectre v1: розміри HandleTable і bitmap — ступені двійки (compile-time перевірка); доступ за індексом лише через
+  `HandleTable.GetHandle(index)` / `HandleTableBitmap.GetChunk`/`GetWordByIndex` — вони маскують індекс. Не писати
+  `UpperAddressSpace.HandleTable + index` напряму. Модель загроз — у README.
 - `AllocationRegionHeader` (8 Б) на початку кожного регіону; `allocatedSize` включає заголовок.
 - `ObjectHeader` (16 Б): `Alive | TypeAddress`, `Length` (разом із заголовком), `HandleIndex`.
 - Пам'ять виділяється через `Imports/VirtualMemory` (Windows: `VirtualAlloc`; інші ОС: `NativeMemory.AlignedAlloc`).
