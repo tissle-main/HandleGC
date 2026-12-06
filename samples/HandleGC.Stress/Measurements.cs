@@ -442,7 +442,7 @@ internal static unsafe class Measurements
 
             if(readersChurn && (++iteration & 15) == 0)
             {
-                ObjectAccessor.DeleteObject(handle);
+                ObjectAccessor.DeleteObject(hthread, handle);
                 ulong* replacement = TryNewObject(hthread, random, index, out _);
                 if(replacement is null)
                 {
@@ -738,12 +738,12 @@ internal static unsafe class Measurements
                 int slot = random.Next(slots.Length);
                 if(random.NextDouble() < liveFraction)
                 {
-                    ObjectAccessor.DeleteObject((ulong*)slots[slot]);
+                    ObjectAccessor.DeleteObject(hthread, (ulong*)slots[slot]);
                     slots[slot] = (nint)handle;
                 }
                 else
                 {
-                    ObjectAccessor.DeleteObject(handle);
+                    ObjectAccessor.DeleteObject(hthread, handle);
                 }
                 HardwareThread.SafePoint(hthread);
             }

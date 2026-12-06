@@ -1,4 +1,5 @@
 ﻿using HandleGC.LAS;
+using HandleGC.UAS;
 using HandleGC.UAS.Handles;
 using System.Runtime.InteropServices;
 
@@ -19,6 +20,7 @@ public sealed unsafe class ObjectAccessorTests : IDisposable
 
     public void Dispose()
     {
+        Runtime.Shutdown();
         NativeMemory.Free(handle);
         NativeMemory.Free(objectA);
         NativeMemory.Free(objectB);
@@ -82,9 +84,13 @@ public sealed unsafe class ObjectAccessorTests : IDisposable
     [Fact]
     public void Delete_ZeroesHandleAndMarksDead()
     {
+        //Deletion needs a hardware thread. The object is outside of the heaps, so no dead bytes are counted
+        Runtime.Init(new GCConfig { MutatorThreadCount = 1 });
+        HardwareThread* hthread = UpperAddressSpace.Globals->GetHardwareThread(0);
         ((ObjectHeader*)objectA)->Alive = true;
         *handle = (ulong)objectA | RS;
-        ObjectAccessor.DeleteObject(handle);
+        ObjectAccessor.DeleteObject(hthread, handle);
+        Assert.Equal(0UL, hthread->globalHeapDeadBytes);
         Assert.Equal(0UL, *handle);
         Assert.False(((ObjectHeader*)objectA)->Alive);
     }

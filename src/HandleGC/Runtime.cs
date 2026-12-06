@@ -46,7 +46,7 @@ internal static unsafe class Runtime
 
         Volatile.Write(ref mutatorStopRequested, false);
         Volatile.Write(ref gcStopRequested, false);
-        GarbageCollector.ResetOwner();
+        GarbageCollector.Reset();
         GCThread.Reset();
         GCStatistics.Reset();
         //Config is visible during initialization: hardware threads take their regions through the allocator
@@ -139,7 +139,7 @@ internal static unsafe class Runtime
 
         UpperAddressSpace.Release();
         LowerAddressSpace.Release();
-        GarbageCollector.ResetOwner();
+        GarbageCollector.Reset();
         Config = null;
     }
 

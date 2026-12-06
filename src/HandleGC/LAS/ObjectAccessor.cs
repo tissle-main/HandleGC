@@ -1,4 +1,5 @@
-﻿using HandleGC.UAS.Handles;
+﻿using HandleGC.UAS;
+using HandleGC.UAS.Handles;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -62,11 +63,14 @@ internal static unsafe class ObjectAccessor
     /// <summary>
     /// Releases provided handle and marks underlying object as dead
     /// </summary>
+    /// <param name="self">Hardware thread of the calling mutator: counts the dead bytes of the global heap</param>
     /// <param name="handle">Handle of the object</param>
     /// <remarks>
-    /// Method is thread-safe, but handle must have no other mutators by the call of this method (guaranteed by ownership)
+    /// Method is thread-safe, but handle must have no other mutators by the call of this method (guaranteed by ownership).
+    /// The global heap check is exact: an object of a region is never below the top of the global heap while it is
+    /// alive, and the GC lowers the top past a deleted object only after this thread reaches a safe point
     /// </remarks>
-    internal static void DeleteObject(ulong* handle)
+    internal static void DeleteObject(HardwareThread* self, ulong* handle)
     {
         while(true)
         {
@@ -87,8 +91,15 @@ internal static unsafe class ObjectAccessor
                 continue;
             }
 
+            //Count before marking dead: after that the GC may reclaim the object
+            ObjectHeader* header = (ObjectHeader*)address;
+            if((ulong)(address - LowerAddressSpace.StartAddress) < Volatile.Read(ref UpperAddressSpace.Globals->globalHeapSize))
+            {
+                Volatile.Write(ref self->globalHeapDeadBytes, self->globalHeapDeadBytes + header->Length);
+            }
+
             //Must be the last write of the mutator to the object memory
-            ((ObjectHeader*)address)->Alive = false;
+            header->Alive = false;
             return;
         }
     }

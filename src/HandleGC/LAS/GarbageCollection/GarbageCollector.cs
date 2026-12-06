@@ -37,11 +37,42 @@ internal static unsafe class GarbageCollector
     internal static long FreedChunkCount => Interlocked.Read(ref freedChunkCount);
 
     /// <summary>
-    /// Forgets the GC thread. Called by <see cref="Runtime"/> on initialization and shutdown
+    /// Total length of the dead objects removed from the global heap by <see cref="CollectGlobalHeap"/>. Written only by the GC thread
     /// </summary>
-    internal static void ResetOwner()
+    private static ulong reclaimedDeadBytes;
+
+    /// <summary>
+    /// Bytes of dead objects in the global heap: deleted by the mutators (<see cref="HardwareThread.globalHeapDeadBytes"/>)
+    /// minus removed by compaction. Replaces a walk of the whole heap in every cycle
+    /// </summary>
+    /// <remarks>
+    /// The global heap has no other dead objects: evacuation and compaction place objects without holes.
+    /// The value is exact when no mutator runs. While they run it is a hint: compaction may remove an object
+    /// whose deleting thread has not published its counter yet, so the difference may briefly be negative
+    /// (read as zero) and is corrected by the next read
+    /// </remarks>
+    internal static ulong GlobalHeapDeadBytes
+    {
+        get
+        {
+            Globals* globals = UpperAddressSpace.Globals;
+            ulong deleted = 0;
+            for(int index = 0; index < globals->mutatorThreadCount; index++)
+            {
+                deleted += Volatile.Read(ref globals->GetHardwareThread(index)->globalHeapDeadBytes);
+            }
+            ulong reclaimed = Volatile.Read(ref reclaimedDeadBytes);
+            return deleted > reclaimed ? deleted - reclaimed : 0;
+        }
+    }
+
+    /// <summary>
+    /// Forgets the GC thread and the reclaimed bytes. Called by <see cref="Runtime"/> on initialization and shutdown
+    /// </summary>
+    internal static void Reset()
     {
         Volatile.Write(ref ownerThreadId, 0);
+        Volatile.Write(ref reclaimedDeadBytes, 0);
     }
 
     /// <summary>
@@ -101,6 +132,10 @@ internal static unsafe class GarbageCollector
             }
         }
         WaitForPendingDeletion(ref pendingDeletion);
+
+        //Every byte left out was a dead object, counted by its deleting thread before "Alive = false".
+        //A counter not visible yet only makes "GlobalHeapDeadBytes" low for a while (see there)
+        Volatile.Write(ref reclaimedDeadBytes, reclaimedDeadBytes + (ulong)(endAddress - allocationAddress));
 
         //Only the GC thread writes the size. Shrinking only adds free space, so mutators may read a stale bigger value
         ulong newSize = (ulong)(allocationAddress - LowerAddressSpace.StartAddress);
@@ -217,21 +252,6 @@ internal static unsafe class GarbageCollector
             }
         }
         return success;
-    }
-
-    /// <summary>
-    /// Counts bytes of dead objects in the global heap
-    /// </summary>
-    /// <remarks>
-    /// Only the GC thread changes the layout of the global heap, so walking it here is safe.
-    /// The result is a hint: objects may die during the walk
-    /// </remarks>
-    internal static ulong CountGlobalHeapDeadBytes()
-    {
-        CheckGCThread();
-        byte* startAddress = LowerAddressSpace.StartAddress;
-        byte* endAddress = GlobalHeap.TopAddress;
-        return (ulong)(endAddress - startAddress) - CountLiveBytes(startAddress, endAddress);
     }
 
     /// <summary>

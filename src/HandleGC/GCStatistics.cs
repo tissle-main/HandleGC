@@ -20,7 +20,8 @@ internal enum GCPhase
     HandleTable,
 
     /// <summary>
-    /// Walk of the global heap that counts dead bytes (<see cref="LAS.GarbageCollection.GarbageCollector.CountGlobalHeapDeadBytes"/>)
+    /// Check whether to compact the global heap (<see cref="LAS.GarbageCollection.GarbageCollector.GlobalHeapDeadBytes"/>).
+    /// Was a walk of the whole heap before the dead bytes were counted by the mutators
     /// </summary>
     GlobalHeapCheck,
 

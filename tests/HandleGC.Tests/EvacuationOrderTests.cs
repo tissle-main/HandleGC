@@ -51,7 +51,7 @@ public sealed unsafe class EvacuationOrderTests : IDisposable
             Assert.True(success);
             if(index++ % 10 != 0)
             {
-                ObjectAccessor.DeleteObject(handle);
+                ObjectAccessor.DeleteObject(hthread, handle);
             }
         }
         Assert.Equal(RegionSize, LowerAddressSpace.FreeSpace);

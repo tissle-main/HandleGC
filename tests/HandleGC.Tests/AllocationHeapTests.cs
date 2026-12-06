@@ -254,7 +254,7 @@ public sealed unsafe class AllocationHeapTests : IDisposable
         Assert.Equal(AllocationRegionState.Retired, region->regionState);
 
         //After the deletion the region is collected and the next allocation takes a region again
-        ObjectAccessor.DeleteObject(small);
+        ObjectAccessor.DeleteObject(hthread, small);
         Assert.True(GarbageCollector.CollectAllocationHeap());
         hthread->GCNew(1, out bool success);
         Assert.True(success);

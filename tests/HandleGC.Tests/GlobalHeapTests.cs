@@ -83,20 +83,20 @@ public sealed unsafe class GlobalHeapTests : IDisposable
         {
             if(index % 4 == 1)
             {
-                ObjectAccessor.DeleteObject(handles[index]);
+                ObjectAccessor.DeleteObject(hthread, handles[index]);
             }
             else
             {
                 liveBytes += HeaderOf(handles[index])->Length;
             }
         }
-        Assert.Equal(sizeBefore - liveBytes, GarbageCollector.CountGlobalHeapDeadBytes());
+        Assert.Equal(sizeBefore - liveBytes, GarbageCollector.GlobalHeapDeadBytes);
 
         GarbageCollector.CollectGlobalHeap();
 
         //Stage 4.1: size is measured from the start of the space, not from the end of the old heap
         Assert.Equal(liveBytes, Globals->globalHeapSize);
-        Assert.Equal(0UL, GarbageCollector.CountGlobalHeapDeadBytes());
+        Assert.Equal(0UL, GarbageCollector.GlobalHeapDeadBytes);
         CheckQuietInvariants();
         for(int index = 0; index < count; index++)
         {
@@ -136,7 +136,7 @@ public sealed unsafe class GlobalHeapTests : IDisposable
         //Without alive objects the region needs no space and is freed
         foreach(nint handle in firstRegionObjects)
         {
-            ObjectAccessor.DeleteObject((ulong*)handle);
+            ObjectAccessor.DeleteObject(hthread, (ulong*)handle);
         }
         GarbageCollector.CollectAllocationHeap();
         Assert.Equal(AllocationRegionState.Free, first->regionState);
@@ -191,7 +191,7 @@ public sealed unsafe class GlobalHeapTests : IDisposable
                     {
                         expectedTag = tags[slot];
                         ObjectAccessor.AcquireObject((ulong*)handles[slot], &CheckTag);
-                        ObjectAccessor.DeleteObject((ulong*)handles[slot]);
+                        ObjectAccessor.DeleteObject(hthread, (ulong*)handles[slot]);
                     }
                     handles[slot] = (nint)handle;
                     tags[slot] = tag;

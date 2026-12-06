@@ -32,7 +32,7 @@ public sealed unsafe class InvariantsTests : IDisposable
         GarbageCollector.CollectAllocationHeap();
         for(int index = 0; index < 100; index += 3)
         {
-            ObjectAccessor.DeleteObject((ulong*)handles[index]);
+            ObjectAccessor.DeleteObject(hthread, (ulong*)handles[index]);
         }
         for(int index = 0; index < 50; index++)
         {

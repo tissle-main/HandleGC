@@ -1,11 +1,12 @@
 ﻿using HandleGC.LAS;
+using HandleGC.UAS;
 using HandleGC.UAS.Handles;
 using System.Runtime.InteropServices;
 
 namespace HandleGC.Tests;
 
 /// <summary>
-/// Tests of the handle primitives on a standalone handle word (no runtime needed)
+/// Tests of the handle primitives on a standalone handle word (only the deletion test needs a runtime: deletion takes a hardware thread)
 /// </summary>
 public sealed unsafe class HandleOpsTests : IDisposable
 {
@@ -207,6 +208,8 @@ public sealed unsafe class HandleOpsTests : IDisposable
         //The GC moves an object between two buffers while the owner deletes it at a random moment.
         //Whatever the interleaving, the handle must end zero (never "resurrected") and the last copy must be dead
         const int objectSize = 64;
+        Runtime.Init(new GCConfig { MutatorThreadCount = 1 });
+        nint hthread = (nint)UpperAddressSpace.Globals->GetHardwareThread(0);
         byte* bufferA = (byte*)NativeMemory.AllocZeroed(objectSize);
         byte* bufferB = (byte*)NativeMemory.AllocZeroed(objectSize);
         try
@@ -244,7 +247,7 @@ public sealed unsafe class HandleOpsTests : IDisposable
                 {
                     barrier.SignalAndWait();
                     Thread.SpinWait(deleteDelay);
-                    ObjectAccessor.DeleteObject(handle);
+                    ObjectAccessor.DeleteObject((HardwareThread*)hthread, handle);
                 });
                 gc.Start();
                 owner.Start();
@@ -259,6 +262,7 @@ public sealed unsafe class HandleOpsTests : IDisposable
         {
             NativeMemory.Free(bufferA);
             NativeMemory.Free(bufferB);
+            Runtime.Shutdown();
         }
     }
     #endregion

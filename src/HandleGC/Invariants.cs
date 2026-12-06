@@ -57,7 +57,13 @@ internal static unsafe class Invariants
         //3. Global heap is dense: headers follow each other up to the top exactly
         long aliveObjects = 0;
         byte* globalStart = LowerAddressSpace.StartAddress;
-        aliveObjects += CheckObjects(globalStart, globalStart + globalHeapSize, "global heap", quiescent);
+        aliveObjects += CheckObjects(globalStart, globalStart + globalHeapSize, "global heap", quiescent, out ulong globalDeadBytes);
+
+        //Dead bytes counted by the mutators match the heap. While mutators run the counter is only a hint
+        if(quiescent && GarbageCollector.GlobalHeapDeadBytes != globalDeadBytes)
+        {
+            Fail($"Global heap has {globalDeadBytes} dead bytes, but the counter says {GarbageCollector.GlobalHeapDeadBytes}");
+        }
 
         //Regions: retired ones are stable (only the GC frees them), active ones only without mutators
         for(ulong index = 1; index <= allocationHeapSize / AllocationHeap.AllocationRegionSize; index++)
@@ -72,7 +78,7 @@ internal static unsafe class Invariants
             if(state is AllocationRegionState.Retired || (quiescent && state is AllocationRegionState.Active))
             {
                 byte* start = (byte*)region + AllocationRegionHeader.Size;
-                aliveObjects += CheckObjects(start, (byte*)region + allocatedSize, $"region {index} ({state})", quiescent);
+                aliveObjects += CheckObjects(start, (byte*)region + allocatedSize, $"region {index} ({state})", quiescent, out _);
             }
             else if(quiescent && state is AllocationRegionState.Free && allocatedSize != AllocationRegionHeader.Size)
             {
@@ -139,10 +145,12 @@ internal static unsafe class Invariants
     /// <summary>
     /// Walks a sequence of objects and checks the layout and, in quiescent mode, the handles of alive objects
     /// </summary>
+    /// <param name="deadBytes">Total length of the dead objects</param>
     /// <returns>Count of alive objects</returns>
-    private static long CheckObjects(byte* start, byte* end, string area, bool quiescent)
+    private static long CheckObjects(byte* start, byte* end, string area, bool quiescent, out ulong deadBytes)
     {
         long alive = 0;
+        deadBytes = 0;
         byte* address = start;
         while(address < end)
         {
@@ -163,6 +171,10 @@ internal static unsafe class Invariants
                         Fail($"{area}: alive object at {(nuint)address:X} {header->ToString()} is not referenced by its handle: {DescribeHandle(value)}");
                     }
                 }
+            }
+            else
+            {
+                deadBytes += length;
             }
             address += length;
         }

@@ -1,6 +1,7 @@
 ﻿using HandleGC.LAS;
 using HandleGC.UAS.Handles;
 using HandleGC.LAS.Allocations;
+using HandleGC.LAS.GarbageCollection;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 
@@ -92,6 +93,12 @@ internal unsafe struct HardwareThread
     /// <see cref="NoChunk"/> while the thread waits for the GC to free a chunk
     /// </summary>
     internal uint ownedChunkIndex;
+
+    /// <summary>
+    /// Total length of the global heap objects deleted by this thread. Only grows; written only by the owner thread,
+    /// so deletion needs no atomic operation. The GC sums it over all threads (<see cref="GarbageCollector.GlobalHeapDeadBytes"/>)
+    /// </summary>
+    internal ulong globalHeapDeadBytes;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ulong* GCNew(uint size, out bool success)

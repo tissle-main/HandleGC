@@ -151,7 +151,7 @@ public sealed unsafe class SafePointTests : IDisposable
         {
             if(index % 3 == 0)
             {
-                ObjectAccessor.DeleteObject(handles[index]);
+                ObjectAccessor.DeleteObject(hthread, handles[index]);
             }
             else
             {

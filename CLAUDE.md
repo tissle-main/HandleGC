@@ -38,6 +38,8 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
   `UpperAddressSpace.HandleTable + index` напряму. Модель загроз — у README.
 - `AllocationRegionHeader` (8 Б) на початку кожного регіону; `allocatedSize` включає заголовок.
 - `ObjectHeader` (16 Б): `Alive | TypeAddress`, `Length` (разом із заголовком), `HandleIndex`.
+- Мертві байти глобальної купи рахують мутатори: `DeleteObject(self, handle)` додає довжину до `HardwareThread.globalHeapDeadBytes`
+  (без атомарних операцій), `CollectGlobalHeap` — до вилучених; `GarbageCollector.GlobalHeapDeadBytes` — різниця. Обходу купи немає.
 - Пам'ять виділяється через `Imports/VirtualMemory` (Windows: `VirtualAlloc`; інші ОС: `NativeMemory.AlignedAlloc`).
 - Розміри й кількість мутаторів — у `GCConfig`; запуск/зупинка — `Runtime.Init(config)` / `Runtime.Shutdown()`.
   GC-потік — `GCThread` (`Runtime.StartGCThread()`); у Debug методи `GarbageCollector` перевіряють, що їх

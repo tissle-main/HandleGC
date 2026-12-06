@@ -162,7 +162,7 @@ internal static class GCThread
         {
             return false;
         }
-        ulong deadBytes = GarbageCollector.CountGlobalHeapDeadBytes();
+        ulong deadBytes = GarbageCollector.GlobalHeapDeadBytes;
         return deadBytes > size * config.GlobalHeapDeadRatio;
     }
 }

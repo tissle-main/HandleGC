@@ -199,14 +199,14 @@ internal static unsafe class StressTest
                 {
                     if(state.Handles[slot] != 0)
                     {
-                        ObjectAccessor.DeleteObject((ulong*)state.Handles[slot]);
+                        ObjectAccessor.DeleteObject(hthread, (ulong*)state.Handles[slot]);
                     }
                     state.Handles[slot] = (nint)handle;
                     state.Versions[slot] = 0;
                 }
                 else
                 {
-                    ObjectAccessor.DeleteObject(handle);
+                    ObjectAccessor.DeleteObject(hthread, handle);
                 }
                 HardwareThread.SafePoint(hthread);
             }

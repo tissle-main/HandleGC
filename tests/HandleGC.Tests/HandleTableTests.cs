@@ -242,7 +242,7 @@ public sealed unsafe class HandleTableTests : IDisposable
                     {
                         ulong* old = (ulong*)live[slot];
                         Volatile.Write(ref handleOwner[old - UpperAddressSpace.HandleTable], 0);
-                        ObjectAccessor.DeleteObject(old);
+                        ObjectAccessor.DeleteObject(hthread, old);
                     }
                     live[slot] = (nint)handle;
                     HardwareThread.SafePoint(hthread);
