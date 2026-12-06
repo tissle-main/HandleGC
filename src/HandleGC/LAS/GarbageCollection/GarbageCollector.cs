@@ -218,33 +218,41 @@ internal static unsafe class GarbageCollector
     }
 
     /// <summary>
-    /// Sync handle table bitmap with handle table state
+    /// Marks as free every occupied chunk that has free handles and is not owned by a hardware thread
     /// </summary>
+    /// <remarks>
+    /// Why a chunk owned by a thread is never freed: a thread gets a chunk only in
+    /// <see cref="HandleTableBitmap.ReserveFreeChunk"/>, which writes <see cref="HardwareThread.ownedChunkIndex"/>
+    /// and only then clears the bit with a full fence. Here the bit is read first (acquire), the owners after it.
+    /// If the bit is seen as 0 because of that reservation, the owner index is visible too. A chunk with bit 0
+    /// cannot get a new owner until this method sets the bit, and the GC thread is the only one that sets it.
+    /// A thread leaves a chunk only when it is full, so a chunk without an owner gets no new handles
+    /// </remarks>
     internal static void CollectHandleTable()
     {
         CheckGCThread();
         ulong* words = (ulong*)UpperAddressSpace.HandleTableBitmap;
+        Globals* globals = UpperAddressSpace.Globals;
         for(uint wordIndex = 0; wordIndex < HandleTableBitmap.WordCount; wordIndex++)
         {
-            //TODO: finish this method
-            ulong word = words[wordIndex];
-            if(word == ulong.MaxValue)
+            //Bits 0 are occupied chunks: walk all of them
+            ulong occupied = ~Volatile.Read(ref words[wordIndex]);
+            while(occupied != 0)
             {
-                continue;
-            }
+                uint localChunkIndex = (uint)BitOperations.TrailingZeroCount(occupied);
+                occupied &= occupied - 1;
 
-            //Get full chunk. Scan it. If chunk have free handles and not belong to any threads, mark it as free
-            uint localChunkIndex = (uint)BitOperations.TrailingZeroCount(~word);
-            uint globalChunkIndex = wordIndex * HandleTableBitmap.ChunksPerWord + localChunkIndex;
-            uint globalHandleIndex = globalChunkIndex * HandleTableChunk.HandleCount;
-            HandleTableChunk chunk = new(UpperAddressSpace.HandleTable + globalHandleIndex, globalHandleIndex);
-            if(UpperAddressSpace.Globals->ContainsHandleTableChunk(globalChunkIndex))
-            {
-                continue;
-            }
-            if(chunk.Scan())
-            {
-                HandleTableBitmap.MarkFree(globalChunkIndex);
+                uint globalChunkIndex = wordIndex * HandleTableBitmap.ChunksPerWord + localChunkIndex;
+                if(globals->ContainsHandleTableChunk(globalChunkIndex))
+                {
+                    continue;
+                }
+                uint globalHandleIndex = globalChunkIndex * HandleTableChunk.HandleCount;
+                HandleTableChunk chunk = new(UpperAddressSpace.HandleTable + globalHandleIndex, globalHandleIndex);
+                if(chunk.Scan())
+                {
+                    HandleTableBitmap.MarkFree(globalChunkIndex);
+                }
             }
         }
     }

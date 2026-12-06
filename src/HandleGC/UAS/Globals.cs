@@ -62,8 +62,9 @@ internal unsafe struct Globals
             //Thread is parked until its managed thread starts: the GC must not wait for it
             hthread->parked = 1;
             hthread->seenEpoch = epoch.value;
-            hthread->handleTableChunk = new HandleTableChunk(UpperAddressSpace.HandleTable + firstHandleIndex, firstHandleIndex);
+            hthread->ownedChunkIndex = (uint)index;
             HandleTableBitmap.MarkOccupied((uint)index);
+            hthread->handleTableChunk = new HandleTableChunk(UpperAddressSpace.HandleTable + firstHandleIndex, firstHandleIndex);
             hthread->allocationRegion = AllocationHeap.TakeFreeRegion(out bool success);
             if(!success)
             {
@@ -123,7 +124,7 @@ internal unsafe struct Globals
     {
         for(int index = 0; index < mutatorThreadCount; index++)
         {
-            if(GetHardwareThread(index)->handleTableChunk.ChunkIndex == chunkIndex)
+            if(Volatile.Read(ref GetHardwareThread(index)->ownedChunkIndex) == chunkIndex)
             {
                 return true;
             }

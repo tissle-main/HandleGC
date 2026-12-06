@@ -81,6 +81,12 @@ internal unsafe struct HardwareThread
     /// </summary>
     internal int parked;
 
+    /// <summary>
+    /// Index of the handle table chunk owned by the thread. Written by the owner before it reserves a chunk,
+    /// read by the GC to skip owned chunks. May briefly name a chunk the thread failed to reserve: that is safe
+    /// </summary>
+    internal uint ownedChunkIndex;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ulong* GCNew(uint size, out bool success)
     {

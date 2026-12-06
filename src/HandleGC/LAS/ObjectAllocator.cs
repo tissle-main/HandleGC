@@ -54,7 +54,7 @@ internal static unsafe class ObjectAllocator
                 ObjectHeader* header = (ObjectHeader*)objAddress;
                 header->Alive = true;
                 header->Length = (uint)objectSize;
-                header->HandleIndex = HandleAllocator.Allocate(&self->handleTableChunk, objAddress, out success);
+                header->HandleIndex = HandleAllocator.Allocate(self, objAddress, out success);
                 if(!success)
                 {
                     return null;
