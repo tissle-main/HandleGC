@@ -98,6 +98,24 @@ internal static class GCThread
     }
 
     /// <summary>
+    /// Backpressure: waits parked until a GC cycle that starts after this call is finished, or the GC thread stops
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling mutator. It must hold no raw object addresses</param>
+    internal static unsafe void WaitForCycle(HardwareThread* self)
+    {
+        long start = Stopwatch.GetTimestamp();
+        long cycle = RequestCycle();
+        HardwareThread.Park(self);
+        SpinWait spin = default;
+        while(!IsCycleCompleted(cycle) && IsRunning)
+        {
+            spin.SpinOnce();
+        }
+        HardwareThread.Unpark(self);
+        GCStatistics.AddBackpressureWait(Stopwatch.GetTimestamp() - start);
+    }
+
+    /// <summary>
     /// Checks whether the requested cycle is finished
     /// </summary>
     /// <param name="cycle">Value returned by <see cref="RequestCycle"/></param>

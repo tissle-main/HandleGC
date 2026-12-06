@@ -27,6 +27,16 @@ internal static unsafe class GarbageCollector
     internal static long ReclaimCount => Interlocked.Read(ref reclaimCount);
 
     /// <summary>
+    /// Count of chunks marked free by <see cref="CollectHandleTable"/>
+    /// </summary>
+    private static long freedChunkCount;
+
+    /// <summary>
+    /// Grows each time the GC marks a chunk free. Handle table backpressure waits for more cycles while it grows
+    /// </summary>
+    internal static long FreedChunkCount => Interlocked.Read(ref freedChunkCount);
+
+    /// <summary>
     /// Forgets the GC thread. Called by <see cref="Runtime"/> on initialization and shutdown
     /// </summary>
     internal static void ResetOwner()
@@ -266,6 +276,7 @@ internal static unsafe class GarbageCollector
                 if(chunk.Scan())
                 {
                     HandleTableBitmap.MarkFree(globalChunkIndex);
+                    Interlocked.Increment(ref freedChunkCount);
                 }
             }
         }

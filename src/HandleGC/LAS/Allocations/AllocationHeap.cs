@@ -1,6 +1,5 @@
 ﻿using HandleGC.UAS;
 using HandleGC.LAS.GarbageCollection;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace HandleGC.LAS.Allocations;
@@ -101,27 +100,9 @@ internal static unsafe class AllocationHeap
 
             //Leave the rest of the space to the GC and wait for a cycle. Then search again with a fresh region count
             reclaimMark = GarbageCollector.ReclaimCount;
-            WaitForGCCycle(self);
+            GCThread.WaitForCycle(self);
             waited = true;
         }
-    }
-
-    /// <summary>
-    /// Waits parked until a GC cycle that starts after this call is finished, or the GC thread stops
-    /// </summary>
-    /// <param name="self">Hardware thread of the calling mutator</param>
-    private static void WaitForGCCycle(HardwareThread* self)
-    {
-        long start = Stopwatch.GetTimestamp();
-        long cycle = GCThread.RequestCycle();
-        HardwareThread.Park(self);
-        SpinWait spin = default;
-        while(!GCThread.IsCycleCompleted(cycle) && GCThread.IsRunning)
-        {
-            spin.SpinOnce();
-        }
-        HardwareThread.Unpark(self);
-        GCStatistics.AddBackpressureWait(Stopwatch.GetTimestamp() - start);
     }
 
     /// <summary>

@@ -55,6 +55,7 @@ internal static class GCStatistics
     private static long movedBytes;
     private static long backpressureWaits;
     private static long backpressureWaitTicks;
+    private static long handleTableWaits;
 
     /// <summary>
     /// Count of <see cref="UAS.Globals.WaitForSafePoints"/> calls
@@ -103,6 +104,11 @@ internal static class GCStatistics
     /// </summary>
     internal static long BackpressureWaitTicks => Interlocked.Read(ref backpressureWaitTicks);
 
+    /// <summary>
+    /// Count of backpressure waits caused by the handle table: no free chunk. Included in <see cref="BackpressureWaits"/>
+    /// </summary>
+    internal static long HandleTableWaits => Interlocked.Read(ref handleTableWaits);
+
     internal static void Reset()
     {
         Volatile.Write(ref safePointWaits, 0);
@@ -118,6 +124,7 @@ internal static class GCStatistics
         Volatile.Write(ref movedBytes, 0);
         Interlocked.Exchange(ref backpressureWaits, 0);
         Interlocked.Exchange(ref backpressureWaitTicks, 0);
+        Interlocked.Exchange(ref handleTableWaits, 0);
     }
 
     /// <summary>
@@ -184,6 +191,14 @@ internal static class GCStatistics
     {
         Interlocked.Increment(ref backpressureWaits);
         Interlocked.Add(ref backpressureWaitTicks, ticks);
+    }
+
+    /// <summary>
+    /// Records that a mutator waits for the GC because no chunk of the handle table is free. Thread-safe
+    /// </summary>
+    internal static void AddHandleTableWait()
+    {
+        Interlocked.Increment(ref handleTableWaits);
     }
 
     /// <summary>

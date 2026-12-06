@@ -150,6 +150,8 @@ internal static unsafe class Runtime
     internal static void StopGCThread()
     {
         Volatile.Write(ref gcStopRequested, true);
+        //Wake the GC thread if it sleeps between cycles: otherwise it notices the request only after the idle timeout
+        GCThread.RequestCycle();
         gcThread?.Join();
         gcThread = null;
     }

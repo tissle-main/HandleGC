@@ -20,6 +20,11 @@ internal unsafe struct HardwareThread
 {
     #region Static
     /// <summary>
+    /// Value of <see cref="ownedChunkIndex"/> when the thread owns no chunk. Never equal to a chunk index
+    /// </summary>
+    internal const uint NoChunk = uint.MaxValue;
+
+    /// <summary>
     /// Safe point: the thread holds no raw object addresses obtained through the fast path
     /// </summary>
     /// <param name="self">Hardware thread of the calling thread</param>
@@ -83,7 +88,8 @@ internal unsafe struct HardwareThread
 
     /// <summary>
     /// Index of the handle table chunk owned by the thread. Written by the owner before it reserves a chunk,
-    /// read by the GC to skip owned chunks. May briefly name a chunk the thread failed to reserve: that is safe
+    /// read by the GC to skip owned chunks. May briefly name a chunk the thread failed to reserve: that is safe.
+    /// <see cref="NoChunk"/> while the thread waits for the GC to free a chunk
     /// </summary>
     internal uint ownedChunkIndex;
 

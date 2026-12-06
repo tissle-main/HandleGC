@@ -111,7 +111,8 @@ internal static unsafe class HandleTableBitmap
     /// <param name="success">Contains true if chunk was reserved successfully. Otherwise, contains false</param>
     /// <returns>Reserved chunk of handles</returns>
     /// <remarks>
-    /// Method is thread-safe. The candidate is published in <see cref="HardwareThread.ownedChunkIndex"/> before the bit
+    /// Method is thread-safe. On failure <see cref="HardwareThread.ownedChunkIndex"/> is set to <see cref="HardwareThread.NoChunk"/>:
+    /// the thread owns no chunk, and the GC may free any chunk, including the one the thread has just left. The candidate is published in <see cref="HardwareThread.ownedChunkIndex"/> before the bit
     /// is cleared. The GC frees only chunks with bit 0, and reads the owners after reading the bit, so it either sees
     /// the bit still free or sees the new owner (see <see cref="LAS.GarbageCollection.GarbageCollector.CollectHandleTable"/>)
     /// </remarks>
@@ -139,6 +140,7 @@ internal static unsafe class HandleTableBitmap
             }
         }
 
+        Volatile.Write(ref self->ownedChunkIndex, HardwareThread.NoChunk);
         success = false;
         return default;
     }

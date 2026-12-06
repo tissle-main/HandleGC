@@ -131,7 +131,7 @@ internal static unsafe class Measurements
             Console.WriteLine();
             Console.WriteLine($"Live fraction {fraction:P0}:");
             Console.WriteLine();
-            Console.WriteLine("| Target, MiB/s | Achieved, MiB/s | Moved by GC, MiB/s | GC busy | GC time: regions / handles / dead count / compaction | Backpressure waits | Waited, ms | Free space trend, MiB/s | Free space min, MiB | Kept up |");
+            Console.WriteLine("| Target, MiB/s | Achieved, MiB/s | Moved by GC, MiB/s | GC busy | GC time: regions / handles / dead count / compaction | Backpressure waits (handle table) | Waited, ms | Free space trend, MiB/s | Free space min, MiB | Kept up |");
             Console.WriteLine("|---:|---:|---:|---:|---|---:|---:|---:|---:|:---:|");
 
             StartChurn(Threads, fraction, liveSlots: LiveObjects / Threads, markBatchBytes: 64 * 1024, lowerSpaceMiB: 1024, targetMiB: 128);
@@ -168,11 +168,11 @@ internal static unsafe class Measurements
     private static void PrintStep(string target, Step step, bool keptUp)
     {
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"| {target} | {step.AchievedMiB:N0} | {step.MovedMiB:N0} | {step.GCBusy:P0} | {string.Join(" / ", step.PhaseShares.Select(share => share.ToString("P0", CultureInfo.InvariantCulture)))} | {step.BackpressureWaits:N0} | " +
+            $"| {target} | {step.AchievedMiB:N0} | {step.MovedMiB:N0} | {step.GCBusy:P0} | {string.Join(" / ", step.PhaseShares.Select(share => share.ToString("P0", CultureInfo.InvariantCulture)))} | {step.BackpressureWaits:N0} ({step.HandleTableWaits:N0}) | " +
             $"{step.BackpressureMilliseconds:N0} | {step.FreeTrendMiB:N0} | {(double.IsNaN(step.MinFreeMiB) ? "—" : step.MinFreeMiB.ToString("N0", CultureInfo.InvariantCulture))} | {(step.OutOfMemory is not null ? $"OOM: {step.OutOfMemory}" : keptUp ? "yes" : "no")} |"));
     }
 
-    private readonly record struct Step(double AchievedMiB, double MovedMiB, double GCBusy, double[] PhaseShares, long BackpressureWaits,
+    private readonly record struct Step(double AchievedMiB, double MovedMiB, double GCBusy, double[] PhaseShares, long BackpressureWaits, long HandleTableWaits,
         double BackpressureMilliseconds, double FreeTrendMiB, double MinFreeMiB, string? OutOfMemory);
 
     /// <summary>
@@ -189,6 +189,7 @@ internal static unsafe class Measurements
         long startIdle = GCStatistics.GCIdleTicks;
         long[] startPhases = PhaseTicks();
         long startWaits = GCStatistics.BackpressureWaits;
+        long startHandleWaits = GCStatistics.HandleTableWaits;
         long startWaitTicks = GCStatistics.BackpressureWaitTicks;
         long start = Stopwatch.GetTimestamp();
         List<(double Seconds, double FreeMiB)> samples = [];
@@ -205,6 +206,7 @@ internal static unsafe class Measurements
             1 - (double)(GCStatistics.GCIdleTicks - startIdle) / elapsedTicks,
             PhaseTicks().Zip(startPhases, (end, begin) => (double)(end - begin) / elapsedTicks).ToArray(),
             GCStatistics.BackpressureWaits - startWaits,
+            GCStatistics.HandleTableWaits - startHandleWaits,
             GCStatistics.TicksToNanoseconds(GCStatistics.BackpressureWaitTicks - startWaitTicks) / 1e6,
             Slope(samples),
             samples.Count == 0 ? double.NaN : samples.Min(sample => sample.FreeMiB),
