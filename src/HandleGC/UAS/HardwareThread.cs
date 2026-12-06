@@ -2,6 +2,7 @@
 using HandleGC.UAS.Handles;
 using HandleGC.LAS.Allocations;
 using HandleGC.LAS.GarbageCollection;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 
@@ -36,6 +37,7 @@ internal unsafe struct HardwareThread
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void SafePoint(HardwareThread* self)
     {
+        Debug.Assert(ObjectAccessor.OpenAccesses == 0, "Safe point inside an object access: its address may be moved");
         //Acquire: later handle reads see every "RSFlag" set before the epoch increment
         ulong global = Volatile.Read(ref UpperAddressSpace.Globals->epoch.value);
         if(global != self->seenEpoch)

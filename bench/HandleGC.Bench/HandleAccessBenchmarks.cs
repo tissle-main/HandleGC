@@ -45,8 +45,9 @@ public enum Shape
 /// "RSFlag" check). A compiler that knows nothing about safe points must do this</item>
 /// <item>HandleCached: the handle is resolved once per object, then its fields are read through the address.
 /// Valid while no safe point is passed</item>
-/// <item>Acquire: every object is read inside <see cref="ObjectAccessor.AcquireObject"/>, the current runtime API
-/// (an indirect call per object)</item>
+/// <item>Acquire: every object is read inside <see cref="ObjectAccessor.AcquireObject"/> (an indirect call per object)</item>
+/// <item>Access: every object is read inside <see cref="ObjectAccessor.Begin"/> / <see cref="ObjectAccess.End"/>, the inline
+/// runtime API for compiled code. Same structure as HandleCached, with the real slow-path branch and the end of the access</item>
 /// </list>
 /// Results are per call: one walk over all nodes (lists, tree) or <see cref="Lookups"/> lookups (hash table).
 /// <c>docs/results</c> gives them per node
@@ -151,7 +152,7 @@ public unsafe class HandleAccessBenchmarks
 
         //Every variant must compute the same result
         long expected = Direct();
-        long[] results = [Handle(), HandleCached(), Acquire()];
+        long[] results = [Handle(), HandleCached(), Acquire(), Access()];
         if(results.Any(result => result != expected))
         {
             throw new InvalidOperationException($"Variants disagree: {expected} vs {string.Join(", ", results)}");
@@ -208,6 +209,20 @@ public unsafe class HandleAccessBenchmarks
             Shape.ListSequential or Shape.ListShuffled => ListAcquire(handleRoot),
             Shape.Tree => TreeAcquire(handleRoot),
             _ => HashAcquire(handleBuckets, bucketMask, queries),
+        };
+    }
+
+    /// <summary>
+    /// Inline runtime API: one <see cref="ObjectAccessor.Begin"/> per object, fields read through the kept address
+    /// </summary>
+    [Benchmark]
+    public long Access()
+    {
+        return Shape switch
+        {
+            Shape.ListSequential or Shape.ListShuffled => ListAccess(handleRoot),
+            Shape.Tree => TreeAccess(handleRoot),
+            _ => HashAccess(handleBuckets, bucketMask, queries),
         };
     }
 
@@ -280,6 +295,18 @@ public unsafe class HandleAccessBenchmarks
         return sum;
     }
 
+    private static long ListAccess(uint node)
+    {
+        long sum = 0;
+        while(node != uint.MaxValue)
+        {
+            using ObjectAccess access = ObjectAccessor.Begin(HandleTable.GetHandle(node));
+            sum += *(long*)(access.Data + ValueOffset);
+            node = (uint)*(ulong*)(access.Data + LeftOffset);
+        }
+        return sum;
+    }
+
     private static long ListAcquire(uint node)
     {
         acquireSum = 0;
@@ -332,6 +359,24 @@ public unsafe class HandleAccessBenchmarks
         uint left = (uint)*(ulong*)(data + LeftOffset);
         uint right = (uint)*(ulong*)(data + RightOffset);
         return value + TreeHandleCached(left) + TreeHandleCached(right);
+    }
+
+    private static long TreeAccess(uint node)
+    {
+        if(node == uint.MaxValue)
+        {
+            return 0;
+        }
+        long value;
+        uint left;
+        uint right;
+        using(ObjectAccess access = ObjectAccessor.Begin(HandleTable.GetHandle(node)))
+        {
+            value = *(long*)(access.Data + ValueOffset);
+            left = (uint)*(ulong*)(access.Data + LeftOffset);
+            right = (uint)*(ulong*)(access.Data + RightOffset);
+        }
+        return value + TreeAccess(left) + TreeAccess(right);
     }
 
     private static long TreeAcquire(uint node)
@@ -454,6 +499,28 @@ public unsafe class HandleAccessBenchmarks
                 entry = Resolve((uint)*(ulong*)(entry + NextOffset));
             }
             sum += *(long*)(entry + EntryValueOffset);
+        }
+        return sum;
+    }
+
+    private static long HashAccess(uint buckets, ulong mask, ulong[] queries)
+    {
+        long sum = 0;
+        //The bucket array is kept for all lookups: no safe point in the loop
+        using ObjectAccess bucketAccess = ObjectAccessor.Begin(HandleTable.GetHandle(buckets));
+        foreach(ulong key in queries)
+        {
+            uint entry = (uint)((ulong*)bucketAccess.Data)[Hash(key) & mask];
+            while(true)
+            {
+                using ObjectAccess access = ObjectAccessor.Begin(HandleTable.GetHandle(entry));
+                if(*(ulong*)(access.Data + KeyOffset) == key)
+                {
+                    sum += *(long*)(access.Data + EntryValueOffset);
+                    break;
+                }
+                entry = (uint)*(ulong*)(access.Data + NextOffset);
+            }
         }
         return sum;
     }

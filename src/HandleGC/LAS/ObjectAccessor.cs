@@ -12,25 +12,70 @@ namespace HandleGC.LAS;
 internal static unsafe class ObjectAccessor
 {
     /// <summary>
-    /// Safely retrieves an address of the object that handle points to with shift to the data part
+    /// Count of accesses opened by <see cref="Begin"/> and not ended on this thread. Debug only: a safe point inside an access is a bug
+    /// </summary>
+    [ThreadStatic]
+    private static int openAccesses;
+
+    /// <summary>
+    /// Count of accesses opened on the calling thread and not ended yet. Debug builds only, zero otherwise
+    /// </summary>
+    internal static int OpenAccesses => openAccesses;
+
+    /// <summary>
+    /// Starts an access to the object: the inline fast path that compiled code is meant to use
     /// </summary>
     /// <param name="handle">Handle of the object</param>
-    /// <param name="action">Any logic with data part of the object</param>
+    /// <returns>Access with the address of the data part. Must be ended with <see cref="ObjectAccess.End"/></returns>
     /// <remarks>
+    /// The fast path is a volatile read of the handle and a check of "RSFlag", nothing else; the slow path is a separate call.
+    /// <see cref="ObjectAccess.Data"/> stays valid until <see cref="ObjectAccess.End"/>, so a loop may keep the address
+    /// instead of resolving the handle on every field read (address caching). Rules for the caller:
+    /// <list type="bullet">
+    /// <item>No safe point between <see cref="Begin"/> and <see cref="ObjectAccess.End"/>: no <see cref="HardwareThread.SafePoint"/>,
+    /// no <see cref="HardwareThread.Park"/>, no allocation that may wait for the GC. After "RSFlag" is set the GC waits only
+    /// for a safe point before it locks and copies the object, so a fast-path address is valid only until then.
+    /// A slow-path access holds the usage count, and the GC waits for it to drop: waiting for the GC inside would deadlock.
+    /// Debug builds check this in <see cref="HardwareThread.SafePoint"/></item>
+    /// <item>The access is ended exactly once, on the thread that started it</item>
+    /// </list>
     /// Method is thread-safe
     /// </remarks>
-    internal static void AcquireObject(ulong* handle, delegate*<byte*, void> action)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ObjectAccess Begin(ulong* handle)
+    {
+        ulong value = Volatile.Read(ref *handle);
+        if(Handle.GetRSFlag(value))
+        {
+            //The slow path returns the handle word, not the struct: a struct returned from a call goes through memory,
+            //and then the JIT keeps the fields of every access in memory, the fast path ones too (measured: up to +30%)
+            value = BeginSlow(handle);
+            return new ObjectAccess(Handle.GetObjectAddress(value) + ObjectHeader.Size, Handle.GetRSFlag(value) ? handle : null);
+        }
+        //"Fast path": the GC is not planning to move this object. The address is valid until the next safe point:
+        //after setting "RSFlag" the GC waits for every mutator to reach a safe point before locking the object
+        CountOpened();
+        return new ObjectAccess(Handle.GetObjectAddress(value) + ObjectHeader.Size, null);
+    }
+
+    /// <summary>
+    /// "RSFlag" is set: the GC plans to move the object or is moving it right now
+    /// </summary>
+    /// <returns>
+    /// Handle word the access is based on: its address is the object. "RSFlag" is set if the access holds the usage count,
+    /// clear if the fast path opened again
+    /// </returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong BeginSlow(ulong* handle)
     {
         while(true)
         {
             ulong value = Volatile.Read(ref *handle);
             if(!Handle.GetRSFlag(value))
             {
-                //"Fast path"
-                //GC is not planning to move this object. Address is valid until the next safepoint: after setting "RSFlag"
-                //the GC waits for every mutator to reach a safepoint before locking the object
-                action(Handle.GetObjectAddress(value) + ObjectHeader.Size);
-                return;
+                //The GC has published the object (or gave up): the fast path is open again
+                CountOpened();
+                return value;
             }
             if(Handle.GetGCLocked(value))
             {
@@ -50,13 +95,54 @@ internal static unsafe class ObjectAccessor
             //"RSFlag" is set, but "GCLocked" is not - GC is planning to move this object. Access it through the atomic counter.
             //CAS fails if anything changed (GC locked the handle, object was moved), then we start over.
             //After success the GC can still lock the handle, but it waits until the counter becomes zero before copying
-            if(Interlocked.CompareExchange(ref *handle, value + Handle.UsageOne, value) != value)
+            if(Interlocked.CompareExchange(ref *handle, value + Handle.UsageOne, value) == value)
             {
-                continue;
+                CountOpened();
+                return value;
             }
-            action(Handle.GetObjectAddress(value) + ObjectHeader.Size);
-            HandleOps.DecrementUsage(handle);
-            return;
+        }
+    }
+
+    /// <summary>
+    /// Ends an access started on the slow path: releases the usage count
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void EndSlow(ulong* handle)
+    {
+        HandleOps.DecrementUsage(handle);
+    }
+
+    [Conditional("DEBUG")]
+    private static void CountOpened()
+    {
+        openAccesses++;
+    }
+
+    [Conditional("DEBUG")]
+    internal static void CountEnded()
+    {
+        Debug.Assert(openAccesses > 0, "Access ended twice or on another thread");
+        openAccesses--;
+    }
+
+    /// <summary>
+    /// Safely retrieves an address of the object that handle points to with shift to the data part
+    /// </summary>
+    /// <param name="handle">Handle of the object</param>
+    /// <param name="action">Any logic with data part of the object. Must not reach a safe point</param>
+    /// <remarks>
+    /// Method is thread-safe. Compiled code should use <see cref="Begin"/> instead: this call is indirect for every object
+    /// </remarks>
+    internal static void AcquireObject(ulong* handle, delegate*<byte*, void> action)
+    {
+        ObjectAccess access = Begin(handle);
+        try
+        {
+            action(access.Data);
+        }
+        finally
+        {
+            access.End();
         }
     }
 

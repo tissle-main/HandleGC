@@ -8,6 +8,7 @@ namespace HandleGC.Tests;
 public sealed unsafe class ObjectAccessorTests : IDisposable
 {
     private const ulong RS = Handle.RSFlagMask;
+    private const ulong Locked = Handle.GCLockedMask;
 
     private static ulong* sharedHandle;
     private static int gcCopying;
@@ -58,6 +59,58 @@ public sealed unsafe class ObjectAccessorTests : IDisposable
         sharedHandle = handle;
         ObjectAccessor.AcquireObject(handle, &CheckNotCopying);
         Assert.Equal((ulong)objectA | RS, *handle);
+    }
+
+    [Fact]
+    public void Begin_FastPath_GivesDataAddressAndTouchesNothing()
+    {
+        *handle = (ulong)objectA;
+        ObjectAccess access = ObjectAccessor.Begin(handle);
+        Assert.Equal((nint)(objectA + ObjectHeader.Size), (nint)access.Data);
+        Assert.Equal((ulong)objectA, *handle);
+#if DEBUG
+        Assert.Equal(1, ObjectAccessor.OpenAccesses);
+#endif
+        access.End();
+        Assert.Equal((ulong)objectA, *handle);
+        Assert.Equal(0, ObjectAccessor.OpenAccesses);
+    }
+
+    [Fact]
+    public void Begin_RSFlag_HoldsUsageCountUntilEnd()
+    {
+        *handle = (ulong)objectA | RS;
+        using(ObjectAccess access = ObjectAccessor.Begin(handle))
+        {
+            Assert.Equal((nint)(objectA + ObjectHeader.Size), (nint)access.Data);
+            Assert.Equal((ulong)objectA | RS | Handle.UsageOne, *handle);
+
+            //The GC can lock the handle now, but must wait for the count before copying
+            Assert.True(HandleOps.TryLock(handle, objectA));
+            Assert.Equal(1UL, Handle.GetUsageCount(*handle));
+        }
+        Assert.Equal(0UL, Handle.GetUsageCount(*handle));
+        Assert.Equal(0, ObjectAccessor.OpenAccesses);
+    }
+
+    [Fact]
+    public void Begin_GCLocked_WaitsForPublishAndTakesFastPathAtNewAddress()
+    {
+        *handle = (ulong)objectA | RS | Locked;
+        nint data = 0;
+        Thread mutator = new(() =>
+        {
+            ObjectAccess access = ObjectAccessor.Begin(handle);
+            data = (nint)access.Data;
+            access.End();
+        });
+        mutator.Start();
+        Assert.False(mutator.Join(200));
+
+        Assert.True(HandleOps.TryPublish(handle, objectA, objectB));
+        Assert.True(mutator.Join(5000));
+        Assert.Equal((nint)(objectB + ObjectHeader.Size), data);
+        Assert.Equal((ulong)objectB, *handle);
     }
 
     [Fact]
