@@ -48,6 +48,7 @@ internal static unsafe class Runtime
         Volatile.Write(ref gcStopRequested, false);
         GarbageCollector.ResetOwner();
         GCThread.Reset();
+        GCStatistics.Reset();
         //Config is visible during initialization: hardware threads take their regions through the allocator
         Config = config;
         try

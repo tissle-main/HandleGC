@@ -5,6 +5,7 @@
   </Folder>
   <Folder Name="/docs/">
     <File Path="docs/PLAN.md" />
+    <File Path="docs/results/2026-12-06-aspire-a515-57.md" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/HandleGC/HandleGC.csproj" />
@@ -17,5 +18,6 @@
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/HandleBench/HandleBench.csproj" />
+    <Project Path="bench/HandleGC.Bench/HandleGC.Bench.csproj" />
   </Folder>
 </Solution>

@@ -375,6 +375,7 @@ internal static unsafe class GarbageCollector
             ((ObjectHeader*)destination)->Alive = false;
             return false;
         }
+        GCStatistics.AddMovedObject(length);
         return true;
     }
 }

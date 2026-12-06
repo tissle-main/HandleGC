@@ -1,5 +1,6 @@
 ﻿using HandleGC.UAS.Handles;
 using HandleGC.LAS.Allocations;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 
@@ -103,6 +104,7 @@ internal unsafe struct Globals
     /// </remarks>
     internal void WaitForSafePoints()
     {
+        long start = Stopwatch.GetTimestamp();
         ulong target = Interlocked.Increment(ref epoch.value);
         for(int index = 0; index < mutatorThreadCount; index++)
         {
@@ -113,6 +115,7 @@ internal unsafe struct Globals
                 spin.SpinOnce();
             }
         }
+        GCStatistics.AddSafePointWait(Stopwatch.GetTimestamp() - start);
     }
 
     /// <summary>

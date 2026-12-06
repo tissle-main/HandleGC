@@ -43,12 +43,16 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
   GC-потік — `GCThread` (`Runtime.StartGCThread()`); у Debug методи `GarbageCollector` перевіряють, що їх
   викликає лише один потік (перший, що викликав GC після `Init`).
   Апаратні потоки — масив у верхньому просторі після `Globals` (`Globals->GetHardwareThread(i)`).
-- Структура: `src/HandleGC` (бібліотека), `samples/HandleGC.Stress` (стрес), `tests/HandleGC.Tests` (xUnit,
-  без паралелізму), `bench/HandleBench`.
+- Структура: `src/HandleGC` (бібліотека), `samples/HandleGC.Stress` (стрес і `--measure`), `tests/HandleGC.Tests` (xUnit,
+  без паралелізму), `bench/HandleGC.Bench` (BenchmarkDotNet на реальній бібліотеці), `bench/HandleBench` (стара модель без бібліотеки).
+- Лічильники для вимірювань — `GCStatistics` (завжди ввімкнені, лише на шляхах очікування/копіювання, не на доступі до об'єкта).
 
 ## Вимірювання
 
-Мікробенчмарк `bench/HandleBench` (Direct / Handle / Handle з кешованою адресою / Managed / Inline / BackPtr).
-Попередні результати (2-ядерна віртуалка): у кеші handle коштує +20–40%, на великих купах з випадковим
-доступом ~2× (другий промах кешу на холодний об'єкт); кешування адреси між safepoint'ами допомагає, коли
-з об'єкта читається кілька полів. Результати нових вимірювань — у `docs/results/`, з описом заліза.
+- `bench/HandleGC.Bench` — ціна доступу (Direct / Handle / HandleCached / Acquire) на списку, дереві, хеш-таблиці.
+  BenchmarkDotNet — `0.16.0-preview`: 0.15.x не знає net11.0.
+- `HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|all [--threads N] [--step-seconds S]` — довгі прогони,
+  друкують Markdown-таблиці. Мутаторів за замовчуванням — половина логічних процесорів: інакше ОС витісняє мутатори
+  й safepoint'и чекають цілий квант.
+- Результати — у `docs/results/YYYY-MM-DD-<машина>.md`, з описом заліза. Перші (`2026-12-06-aspire-a515-57.md`): handle коштує
+  1,6–2,9×; один GC-потік встигає за ~650 МіБ/с; знайдено вичерпання таблиці handle без зворотного тиску (OOM).

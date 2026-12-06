@@ -7,11 +7,13 @@ using System.Globalization;
 
 //Stress test with self-checking objects (stage 6.2).
 //Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB]
-//Live slots default to 48000 in total, split between the mutators
+//Live slots default to 48000 in total, split between the mutators.
+//Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|all [--threads N] [--step-seconds S]
 GCConfig config = new() { MutatorThreadCount = Environment.ProcessorCount, GCIdleWaitMilliseconds = 0 };
 double durationSeconds = double.PositiveInfinity;
 int seed = Environment.TickCount;
 int liveSlots = 0;
+string? measure = null;
 try
 {
     for(int index = 0; index < args.Length; index++)
@@ -19,7 +21,7 @@ try
         switch(args[index])
         {
             case "--threads":
-                config.MutatorThreadCount = int.Parse(args[++index], CultureInfo.InvariantCulture);
+                config.MutatorThreadCount = Measurements.Threads = int.Parse(args[++index], CultureInfo.InvariantCulture);
                 break;
             case "--duration":
                 durationSeconds = double.Parse(args[++index], CultureInfo.InvariantCulture);
@@ -33,6 +35,12 @@ try
             case "--lower-space":
                 config.LowerSpaceSize = ulong.Parse(args[++index], CultureInfo.InvariantCulture) * 1024 * 1024;
                 break;
+            case "--measure":
+                measure = args[++index];
+                break;
+            case "--step-seconds":
+                Measurements.StepSeconds = double.Parse(args[++index], CultureInfo.InvariantCulture);
+                break;
             case "--seed":
                 seed = int.Parse(args[++index], CultureInfo.InvariantCulture);
                 break;
@@ -45,7 +53,12 @@ catch(Exception exception) when(exception is FormatException or IndexOutOfRangeE
 {
     Console.Error.WriteLine(exception.Message);
     Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB]");
+    Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|all [--threads N] [--step-seconds S]");
     return 1;
+}
+if(measure is not null)
+{
+    return Measurements.Run(measure);
 }
 StressTest.Seed = seed;
 StressTest.LiveSlotsPerThread = liveSlots > 0 ? liveSlots : Math.Max(1000, 48_000 / config.MutatorThreadCount);

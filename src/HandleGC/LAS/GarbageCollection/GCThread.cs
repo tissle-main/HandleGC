@@ -1,4 +1,5 @@
 ﻿using HandleGC.UAS;
+using System.Diagnostics;
 
 namespace HandleGC.LAS.GarbageCollection;
 
@@ -66,7 +67,9 @@ internal static class GCThread
                 Invariants.Check(quiescent: false);
 #endif
                 Interlocked.Increment(ref completedCycles);
+                long idleStart = Stopwatch.GetTimestamp();
                 requestEvent.Wait(config.GCIdleWaitMilliseconds);
+                GCStatistics.AddGCIdle(Stopwatch.GetTimestamp() - idleStart);
             }
         }
         finally
@@ -109,16 +112,23 @@ internal static class GCThread
     /// <param name="config">Runtime configuration</param>
     internal static void RunCycle(GCConfig config)
     {
+        long time = Stopwatch.GetTimestamp();
         bool reserved = GarbageCollector.CollectAllocationHeap();
+        time = GCStatistics.AddPhase(GCPhase.AllocationHeap, time);
         GarbageCollector.CollectHandleTable();
-        if(!reserved || ShouldCollectGlobalHeap(config))
+        time = GCStatistics.AddPhase(GCPhase.HandleTable, time);
+        bool collectGlobalHeap = !reserved || ShouldCollectGlobalHeap(config);
+        time = GCStatistics.AddPhase(GCPhase.GlobalHeapCheck, time);
+        if(collectGlobalHeap)
         {
             GarbageCollector.CollectGlobalHeap();
             Interlocked.Increment(ref globalHeapCollections);
+            time = GCStatistics.AddPhase(GCPhase.GlobalHeapCompaction, time);
             if(!reserved)
             {
                 //Compaction freed space: retry regions that did not fit
                 GarbageCollector.CollectAllocationHeap();
+                GCStatistics.AddPhase(GCPhase.AllocationHeap, time);
             }
         }
     }

@@ -1,5 +1,6 @@
 ﻿using HandleGC.UAS;
 using HandleGC.LAS.GarbageCollection;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace HandleGC.LAS.Allocations;
@@ -111,6 +112,7 @@ internal static unsafe class AllocationHeap
     /// <param name="self">Hardware thread of the calling mutator</param>
     private static void WaitForGCCycle(HardwareThread* self)
     {
+        long start = Stopwatch.GetTimestamp();
         long cycle = GCThread.RequestCycle();
         HardwareThread.Park(self);
         SpinWait spin = default;
@@ -119,6 +121,7 @@ internal static unsafe class AllocationHeap
             spin.SpinOnce();
         }
         HardwareThread.Unpark(self);
+        GCStatistics.AddBackpressureWait(Stopwatch.GetTimestamp() - start);
     }
 
     /// <summary>
