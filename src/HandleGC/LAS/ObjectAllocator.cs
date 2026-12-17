@@ -66,6 +66,7 @@ internal static unsafe class ObjectAllocator
             //Retire the full region before taking a new one, so the GC can collect it while this thread waits (backpressure).
             //Release: the GC reads the state first, then objects and "allocatedSize" written before
             AllocationRegionHeader.WriteState(regionHeader, AllocationRegionState.Retired);
+            Interlocked.Increment(ref UpperAddressSpace.Globals->retiredRegionCount);
             *allocationRegion = default;
         }
     }

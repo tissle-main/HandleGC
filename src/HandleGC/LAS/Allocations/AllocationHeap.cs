@@ -65,7 +65,9 @@ internal static unsafe class AllocationHeap
     /// Finds free region and reserves it. If no free regions available, allocates a new one
     /// </summary>
     /// <param name="self">
-    /// Hardware thread of the calling mutator, or null if the caller must not wait. Backpressure: when free space is below
+    /// Hardware thread of the calling mutator, or null if the caller must not wait. Backpressure has two levels.
+    /// The backlog: if no region is free and the retired regions waiting for evacuation reach <see cref="GetRetiredLimit"/>, the mutator waits for the GC to free some of them instead of growing the heap (once per call: after the wait
+    /// the heap may grow, so a GC that cannot keep up only slows mutators down). The space: when free space is below
     /// <see cref="GCConfig.BackpressureRegionsPerMutator"/> regions per mutator, the mutator wakes the GC and waits parked
     /// for a full GC cycle. It keeps waiting while cycles reclaim memory: what one cycle frees may be taken by other mutators.
     /// Taking a region is therefore a safe point: the caller must hold no raw object addresses
@@ -83,6 +85,7 @@ internal static unsafe class AllocationHeap
         ulong threshold = (ulong)config.BackpressureRegionsPerMutator * (ulong)config.MutatorThreadCount * AllocationRegionSize;
         bool canWait = self is not null;
         bool waited = false;
+        bool backlogWaited = false;
         long reclaimMark = 0;
         while(true)
         {
@@ -90,10 +93,30 @@ internal static unsafe class AllocationHeap
             //the evacuation reserve. With it the GC can always move the alive objects of at least one retired region,
             //so every cycle can reclaim something while there is garbage. Without a GC thread nobody evacuates: all space is used
             ulong reserve = !canWait || !GCThread.IsRunning ? 0 : waited ? AllocationRegionSize : threshold;
-            if(TryTakeRegion(reserve, out AllocationRegion region))
+
+            //The GC is behind: growth would only hold more garbage. Wait for it once, then grow if it still has not caught up.
+            //The limit depends on the alive data: computed only when the backlog is over its lower bound
+            long retiredLimit = 0;
+            bool behind = false;
+            if(canWait && !backlogWaited && GCThread.IsRunning && config.RetiredBacklogRegionsPerMutator != 0)
+            {
+                long retired = Volatile.Read(ref UpperAddressSpace.Globals->retiredRegionCount);
+                if(retired >= (long)config.RetiredBacklogRegionsPerMutator * config.MutatorThreadCount)
+                {
+                    retiredLimit = GetRetiredLimit(config);
+                    behind = retired >= retiredLimit;
+                }
+            }
+            if(TryTakeRegion(reserve, !behind, out AllocationRegion region))
             {
                 success = true;
                 return region;
+            }
+            if(behind)
+            {
+                GCThread.WaitForRetiredRegions(self!, retiredLimit);
+                backlogWaited = true;
+                continue;
             }
             if(!canWait || !GCThread.IsRunning || (waited && GarbageCollector.ReclaimCount == reclaimMark))
             {
@@ -107,6 +130,27 @@ internal static unsafe class AllocationHeap
             GCThread.WaitForCycle(self);
             waited = true;
         }
+    }
+
+    /// <summary>
+    /// Count of retired regions at which a mutator waits instead of growing the heap (<see cref="GCConfig.RetiredBacklogRegionsPerMutator"/>,
+    /// <see cref="GCConfig.RetiredBacklogLiveRatio"/>)
+    /// </summary>
+    /// <remarks>
+    /// Alive data is estimated as the global heap minus its dead bytes: evacuated objects that are still alive.
+    /// Objects in the regions are not counted, so the estimate is low right after a burst starts and the limit is the lower bound
+    /// </remarks>
+    internal static long GetRetiredLimit(GCConfig config)
+    {
+        long regions = (long)config.RetiredBacklogRegionsPerMutator * config.MutatorThreadCount;
+        if(config.RetiredBacklogLiveRatio > 0)
+        {
+            ulong size = Volatile.Read(ref UpperAddressSpace.Globals->globalHeapSize);
+            ulong dead = GarbageCollector.GlobalHeapDeadBytes;
+            ulong alive = size > dead ? size - dead : 0;
+            regions = Math.Max(regions, (long)(alive * config.RetiredBacklogLiveRatio / AllocationRegionSize));
+        }
+        return regions;
     }
 
     /// <summary>
@@ -147,11 +191,12 @@ internal static unsafe class AllocationHeap
     /// One attempt to take a region: a free region first, then a decommitted one, then growth of the heap
     /// </summary>
     /// <param name="reserve">Growth is refused if free space after it would be below this value</param>
+    /// <param name="mayGrow">False to take only a free or decommitted region</param>
     /// <param name="region">Taken region</param>
     /// <remarks>
     /// A decommitted region is preferred to growth: growth takes the free space that the GC needs to evacuate regions
     /// </remarks>
-    private static bool TryTakeRegion(ulong reserve, out AllocationRegion region)
+    private static bool TryTakeRegion(ulong reserve, bool mayGrow, out AllocationRegion region)
     {
         if(TryTakeRegionInState(AllocationRegionState.Free, out region))
         {
@@ -170,6 +215,11 @@ internal static unsafe class AllocationHeap
             }
             GCStatistics.AddRegionRecommitted();
             return true;
+        }
+        if(!mayGrow)
+        {
+            region = default;
+            return false;
         }
         return TryGrow(reserve, out region);
     }

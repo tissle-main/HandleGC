@@ -51,6 +51,21 @@ internal sealed class GCConfig
     public int BackpressureRegionsPerMutator = 2;
 
     /// <summary>
+    /// Backpressure before the space runs out: when the retired regions waiting for evacuation reach the backlog limit, a mutator
+    /// that finds no free region waits for the GC instead of growing the heap. Free regions are taken without waiting.
+    /// The limit is this count of regions per mutator or <see cref="RetiredBacklogLiveRatio"/> times the alive data, whichever
+    /// is larger. 0 = no limit: the heap grows until the free space ends
+    /// </summary>
+    public int RetiredBacklogRegionsPerMutator = 4;
+
+    /// <summary>
+    /// The backlog of retired regions may grow to this multiple of the alive bytes of the global heap (see
+    /// <see cref="RetiredBacklogRegionsPerMutator"/>). A small backlog is evacuated young, while most of its objects are still
+    /// alive: the GC copies more and keeps up with a lower allocation rate (measured, docs/results). 0 = only the region count
+    /// </summary>
+    public double RetiredBacklogLiveRatio = 4;
+
+    /// <summary>
     /// Time the GC thread sleeps between cycles when nobody requests a collection
     /// </summary>
     public int GCIdleWaitMilliseconds = 5;
@@ -94,13 +109,17 @@ internal sealed class GCConfig
         {
             throw new ArgumentException($"{nameof(MarkBatchBytes)} must be positive");
         }
+        if(RetiredBacklogLiveRatio < 0 || double.IsNaN(RetiredBacklogLiveRatio))
+        {
+            throw new ArgumentException($"{nameof(RetiredBacklogLiveRatio)} must not be negative");
+        }
         if(GlobalHeapDeadRatio is < 0 or > 1)
         {
             throw new ArgumentException($"{nameof(GlobalHeapDeadRatio)} must be in range [0, 1]");
         }
-        if(BackpressureRegionsPerMutator < 0 || GCIdleWaitMilliseconds < 0 || DecommitDelayMilliseconds < 0)
+        if(BackpressureRegionsPerMutator < 0 || RetiredBacklogRegionsPerMutator < 0 || GCIdleWaitMilliseconds < 0 || DecommitDelayMilliseconds < 0)
         {
-            throw new ArgumentException($"{nameof(BackpressureRegionsPerMutator)}, {nameof(GCIdleWaitMilliseconds)} and " +
+            throw new ArgumentException($"{nameof(BackpressureRegionsPerMutator)}, {nameof(RetiredBacklogRegionsPerMutator)}, {nameof(GCIdleWaitMilliseconds)} and " +
                 $"{nameof(DecommitDelayMilliseconds)} must not be negative");
         }
     }

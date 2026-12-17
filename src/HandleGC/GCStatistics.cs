@@ -57,6 +57,7 @@ internal static class GCStatistics
     private static long backpressureWaits;
     private static long backpressureWaitTicks;
     private static long handleTableWaits;
+    private static long retiredRegionWaits;
     private static long regionsFreed;
     private static long regionReservationFailures;
     private static long edgeRegionsReturned;
@@ -119,6 +120,12 @@ internal static class GCStatistics
     internal static long HandleTableWaits => Interlocked.Read(ref handleTableWaits);
 
     /// <summary>
+    /// Count of backpressure waits caused by the backlog of retired regions (<see cref="GCConfig.RetiredBacklogRegionsPerMutator"/>).
+    /// Included in <see cref="BackpressureWaits"/>
+    /// </summary>
+    internal static long RetiredRegionWaits => Interlocked.Read(ref retiredRegionWaits);
+
+    /// <summary>
     /// Count of retired regions evacuated and freed
     /// </summary>
     internal static long RegionsFreed => Volatile.Read(ref regionsFreed);
@@ -149,6 +156,7 @@ internal static class GCStatistics
         Interlocked.Exchange(ref backpressureWaits, 0);
         Interlocked.Exchange(ref backpressureWaitTicks, 0);
         Interlocked.Exchange(ref handleTableWaits, 0);
+        Interlocked.Exchange(ref retiredRegionWaits, 0);
         Interlocked.Exchange(ref chunkReservations, 0);
         Interlocked.Exchange(ref regionsDecommitted, 0);
         Interlocked.Exchange(ref regionsRecommitted, 0);
@@ -311,6 +319,14 @@ internal static class GCStatistics
     internal static void AddHandleTableWait()
     {
         Interlocked.Increment(ref handleTableWaits);
+    }
+
+    /// <summary>
+    /// Records that a mutator waits for the GC instead of growing the heap, because too many regions wait for evacuation. Thread-safe
+    /// </summary>
+    internal static void AddRetiredRegionWait()
+    {
+        Interlocked.Increment(ref retiredRegionWaits);
     }
 
     /// <summary>

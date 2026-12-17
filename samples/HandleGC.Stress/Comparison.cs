@@ -30,6 +30,13 @@ internal static unsafe partial class Comparison
     internal static string[] Backends = ["handlegc", "dotnet", "dotnet-server", "malloc", "mimalloc"];
     internal static double[] Fractions = [0.01, 0.1, 0.3];
 
+    /// <summary>
+    /// <see cref="GCConfig.RetiredBacklogRegionsPerMutator"/> and <see cref="GCConfig.RetiredBacklogLiveRatio"/> of the HandleGC backend;
+    /// null = the default
+    /// </summary>
+    internal static int? RetiredBacklogRegionsPerMutator;
+    internal static double? RetiredBacklogLiveRatio;
+
     private const int MinPayload = 16;
     private const int MaxPayload = 240;
     private const uint CountedHeader = 16;
@@ -145,6 +152,16 @@ internal static unsafe partial class Comparison
         {
             start.ArgumentList.Add(argument);
         }
+        if(RetiredBacklogRegionsPerMutator is int backlogRegions)
+        {
+            start.ArgumentList.Add("--backlog-regions");
+            start.ArgumentList.Add(backlogRegions.ToString(CultureInfo.InvariantCulture));
+        }
+        if(RetiredBacklogLiveRatio is double backlogRatio)
+        {
+            start.ArgumentList.Add("--backlog-ratio");
+            start.ArgumentList.Add(backlogRatio.ToString(CultureInfo.InvariantCulture));
+        }
         start.Environment["DOTNET_gcServer"] = backend == "dotnet-server" ? "1" : "0";
 
         using Process process = Process.Start(start)!;
@@ -165,11 +182,21 @@ internal static unsafe partial class Comparison
     /// <summary>
     /// Runs one measurement of one backend in this process and prints <c>RESULT|cell|cell...</c>
     /// </summary>
+    [LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static partial uint TimeBeginPeriod(uint milliseconds);
+
     internal static int RunBackend(string backend, string part, double liveFraction)
     {
         if(backend.StartsWith("dotnet", StringComparison.Ordinal) && GCSettings.IsServerGC != (backend == "dotnet-server"))
         {
             throw new InvalidOperationException($"Server GC is {GCSettings.IsServerGC} for {backend}");
+        }
+
+        //Paced threads sleep 1 ms between bursts. With the default timer of Windows it is a tick of ~15.6 ms, unless another
+        //program (often a browser) has raised the resolution: the latency then depended on what else was running
+        if(OperatingSystem.IsWindows())
+        {
+            TimeBeginPeriod(1);
         }
         string result = backend switch
         {
@@ -478,7 +505,10 @@ internal static unsafe partial class Comparison
 
         public static void Start(int threads)
         {
-            Runtime.Init(new GCConfig { MutatorThreadCount = threads, LowerSpaceSize = 1024UL * 1024 * 1024 });
+            GCConfig config = new() { MutatorThreadCount = threads, LowerSpaceSize = 1024UL * 1024 * 1024 };
+            config.RetiredBacklogRegionsPerMutator = RetiredBacklogRegionsPerMutator ?? config.RetiredBacklogRegionsPerMutator;
+            config.RetiredBacklogLiveRatio = RetiredBacklogLiveRatio ?? config.RetiredBacklogLiveRatio;
+            Runtime.Init(config);
             hardwareThreads = Enumerable.Range(0, threads).Select(index => (nint)UpperAddressSpace.Globals->GetHardwareThread(index)).ToArray();
             Runtime.StartGCThread();
         }

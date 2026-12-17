@@ -155,7 +155,9 @@ public sealed unsafe class GlobalHeapTests : IDisposable
             LowerSpaceSize = 4096UL * 2048,
             AllocationRegionSize = RegionSize,
             MarkBatchBytes = 16 * 1024,
-            GCIdleWaitMilliseconds = 1
+            GCIdleWaitMilliseconds = 1,
+            //The space backpressure is tested here: the backlog limit would keep the heaps away from the last megabytes
+            RetiredBacklogRegionsPerMutator = 0
         };
         Runtime.Init(config);
         const int liveObjects = 1500;

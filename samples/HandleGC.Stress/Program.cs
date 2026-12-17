@@ -6,7 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 
 //Stress test with self-checking objects (stage 6.2).
-//Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS]
+//Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS] [--backlog-regions N] [--backlog-ratio R]
 //Live slots default to 48000 in total, split between the mutators.
 //Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|compare|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]
 GCConfig config = new() { MutatorThreadCount = Environment.ProcessorCount, GCIdleWaitMilliseconds = 0 };
@@ -35,6 +35,14 @@ try
                 break;
             case "--decommit-delay":
                 config.DecommitDelayMilliseconds = int.Parse(args[++index], CultureInfo.InvariantCulture);
+                break;
+            case "--backlog-regions":
+                config.RetiredBacklogRegionsPerMutator = int.Parse(args[++index], CultureInfo.InvariantCulture);
+                Comparison.RetiredBacklogRegionsPerMutator = config.RetiredBacklogRegionsPerMutator;
+                break;
+            case "--backlog-ratio":
+                config.RetiredBacklogLiveRatio = double.Parse(args[++index], CultureInfo.InvariantCulture);
+                Comparison.RetiredBacklogLiveRatio = config.RetiredBacklogLiveRatio;
                 break;
             case "--lower-space":
                 config.LowerSpaceSize = ulong.Parse(args[++index], CultureInfo.InvariantCulture) * 1024 * 1024;
@@ -72,7 +80,7 @@ try
 catch(Exception exception) when(exception is FormatException or IndexOutOfRangeException or OverflowException)
 {
     Console.Error.WriteLine(exception.Message);
-    Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS]");
+    Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS] [--backlog-regions N] [--backlog-ratio R]");
     Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|compare|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..] [--backends handlegc,dotnet,dotnet-server,malloc,mimalloc]");
     return 1;
 }

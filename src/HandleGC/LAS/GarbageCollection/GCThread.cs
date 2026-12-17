@@ -116,6 +116,32 @@ internal static class GCThread
     }
 
     /// <summary>
+    /// Backpressure on the backlog: waits parked until fewer than <paramref name="limit"/> regions wait for evacuation,
+    /// or a GC cycle that starts after this call is finished, or the GC thread stops
+    /// </summary>
+    /// <param name="self">Hardware thread of the calling mutator. It must hold no raw object addresses</param>
+    /// <param name="limit">Count of retired regions to wait below</param>
+    /// <remarks>
+    /// Returns as soon as the GC has freed enough regions: unlike <see cref="WaitForCycle"/>, the mutator does not wait for
+    /// the rest of the cycle. The cycle bound keeps the wait finite when the GC cannot free regions
+    /// </remarks>
+    internal static unsafe void WaitForRetiredRegions(HardwareThread* self, long limit)
+    {
+        long start = Stopwatch.GetTimestamp();
+        long cycle = RequestCycle();
+        HardwareThread.Park(self);
+        SpinWait spin = default;
+        while(Volatile.Read(ref UpperAddressSpace.Globals->retiredRegionCount) >= limit && !IsCycleCompleted(cycle) && IsRunning)
+        {
+            //No Sleep(1): on Windows it sleeps a timer tick (~15.6 ms), many regions later. The wait is short: one region evacuation
+            spin.SpinOnce(sleep1Threshold: -1);
+        }
+        HardwareThread.Unpark(self);
+        GCStatistics.AddRetiredRegionWait();
+        GCStatistics.AddBackpressureWait(Stopwatch.GetTimestamp() - start);
+    }
+
+    /// <summary>
     /// Checks whether the requested cycle is finished
     /// </summary>
     /// <param name="cycle">Value returned by <see cref="RequestCycle"/></param>

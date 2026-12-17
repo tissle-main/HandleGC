@@ -311,6 +311,7 @@ internal static unsafe class GarbageCollector
         allocationRegion->allocatedSize = AllocationRegionHeader.Size;
         AllocationRegionHeader.WriteState(allocationRegion, AllocationRegionState.Free);
         Interlocked.Increment(ref reclaimCount);
+        Interlocked.Decrement(ref globals->retiredRegionCount);
 
         //Return free regions from the edge of the heap
         if(AllocationHeap.ReturnEdgeRegions())

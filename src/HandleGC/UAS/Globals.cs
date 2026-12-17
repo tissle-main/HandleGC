@@ -37,6 +37,13 @@ internal unsafe struct Globals
     internal bool allocationHeapLock;
 
     /// <summary>
+    /// Regions retired by mutators and not yet freed by the GC. Mutators increment it when they retire a region, the GC decrements
+    /// it when it frees one. Only a hint for the backpressure (<see cref="GCConfig.RetiredBacklogRegionsPerMutator"/>): a region
+    /// retired by other code (tests) makes it drift low, which only delays the backpressure
+    /// </summary>
+    internal long retiredRegionCount;
+
+    /// <summary>
     /// Returns the mutator hardware thread by its index
     /// </summary>
     /// <param name="index">Index in range [0, <see cref="mutatorThreadCount"/>)</param>
