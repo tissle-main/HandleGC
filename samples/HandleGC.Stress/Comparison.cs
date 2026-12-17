@@ -37,6 +37,21 @@ internal static unsafe partial class Comparison
     internal static int? RetiredBacklogRegionsPerMutator;
     internal static double? RetiredBacklogLiveRatio;
 
+    /// <summary>
+    /// Variant of the workload, for the breakdown (<see cref="RunBreakdown"/>): skip the read of a random live object
+    /// </summary>
+    internal static bool SkipRead;
+
+    /// <summary>
+    /// Variant of the workload: an object that is not kept is deleted this many iterations later instead of at once (0 = at once)
+    /// </summary>
+    internal static int DelayFree;
+
+    /// <summary>
+    /// Variant of the workload: a safepoint every this many iterations instead of every iteration
+    /// </summary>
+    internal static int SafePointEvery = 1;
+
     private const int MinPayload = 16;
     private const int MaxPayload = 240;
     private const uint CountedHeader = 16;
@@ -163,6 +178,11 @@ internal static unsafe partial class Comparison
         {
             start.ArgumentList.Add("--backlog-ratio");
             start.ArgumentList.Add(backlogRatio.ToString(CultureInfo.InvariantCulture));
+        }
+        if(SkipRead || DelayFree != 0 || SafePointEvery != 1)
+        {
+            start.ArgumentList.Add("--variant");
+            start.ArgumentList.Add(string.Create(CultureInfo.InvariantCulture, $"{(SkipRead ? 1 : 0)},{DelayFree},{SafePointEvery}"));
         }
         start.Environment["DOTNET_gcServer"] = backend == "dotnet-server" ? "1" : "0";
 
@@ -377,6 +397,12 @@ internal static unsafe partial class Comparison
         ref Counter counter = ref counters[thread];
         LatencyHistogram histogram = histograms[thread];
         bool measureTime = timing;
+        bool skipRead = SkipRead;
+        int safePointEvery = SafePointEvery;
+        int sinceSafePoint = 0;
+        TRef[] delayed = new TRef[DelayFree];
+        int delayedCount = 0;
+        int delayedNext = 0;
         double credit = 0;
         long last = Stopwatch.GetTimestamp();
         while(!Volatile.Read(ref stop))
@@ -422,10 +448,13 @@ internal static unsafe partial class Comparison
             uint payload = (uint)random.Next(MinPayload, MaxPayload + 1);
             long start = measureTime ? Stopwatch.GetTimestamp() : 0;
             TRef created = B.New(thread, payload);
-            uint value = B.Read(slots[random.Next(count)]);
-            if(value < MinPayload || value > MaxPayload)
+            if(!skipRead)
             {
-                throw new InvalidOperationException($"Object holds {value} instead of its size");
+                uint value = B.Read(slots[random.Next(count)]);
+                if(value < MinPayload || value > MaxPayload)
+                {
+                    throw new InvalidOperationException($"Object holds {value} instead of its size");
+                }
             }
             int replaced = random.Next(count);
             if(random.NextDouble() < fraction)
@@ -433,9 +462,22 @@ internal static unsafe partial class Comparison
                 B.Delete(thread, slots[replaced]);
                 slots[replaced] = created;
             }
-            else
+            else if(delayed.Length == 0)
             {
                 B.Delete(thread, created);
+            }
+            else
+            {
+                if(delayedCount == delayed.Length)
+                {
+                    B.Delete(thread, delayed[delayedNext]);
+                }
+                else
+                {
+                    delayedCount++;
+                }
+                delayed[delayedNext] = created;
+                delayedNext = delayedNext + 1 == delayed.Length ? 0 : delayedNext + 1;
             }
             if(measureTime)
             {
@@ -446,7 +488,11 @@ internal static unsafe partial class Comparison
                     Volatile.Write(ref counter.MaxTicks, ticks);
                 }
             }
-            B.SafePoint(thread);
+            if(++sinceSafePoint >= safePointEvery)
+            {
+                B.SafePoint(thread);
+                sinceSafePoint = 0;
+            }
             uint bytes = payload + CountedHeader;
             Volatile.Write(ref counter.Bytes, counter.Bytes + bytes);
             if(rate > 0)

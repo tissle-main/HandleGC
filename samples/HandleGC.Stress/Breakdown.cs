@@ -53,6 +53,50 @@ internal static unsafe partial class Comparison
         {
             Console.WriteLine($"| {liveFraction.ToString("P0", CultureInfo.InvariantCulture)} | {RunChild("handlegc", "breakdown", liveFraction)} |");
         }
+
+        RunVariants();
+    }
+
+    /// <summary>
+    /// Workload variants at the live fraction of 10 %: the change of the time of one iteration against the base workload
+    /// is the cost of the removed part for every backend
+    /// </summary>
+    private static void RunVariants()
+    {
+        const double liveFraction = 0.1;
+        (string Name, bool SkipRead, int DelayFree, int SafePointEvery)[] variants =
+        [
+            ("base", false, 0, 1),
+            ("no read of a live object", true, 0, 1),
+            ("safepoint every 16 iterations", false, 0, 16),
+            ("garbage deleted 4 096 iterations later", false, 4096, 1),
+            ("garbage deleted 65 536 iterations later", false, 65536, 1),
+            ("no read, safepoint every 16, garbage deleted 65 536 later", true, 65536, 16),
+        ];
+        string[] backends = ["handlegc", "malloc", "mimalloc"];
+        int threads = Measurements.Threads;
+        Console.WriteLine();
+        Console.WriteLine($"Workload variants, live fraction {liveFraction:P0}: rate in MiB/s and time of one iteration of one thread " +
+            $"({threads} threads x {AverageObject} B / rate):");
+        Console.WriteLine();
+        Console.WriteLine("| Variant | " + string.Join(" | ", backends) + " |");
+        Console.WriteLine("|---|" + string.Concat(backends.Select(_ => "---:|")));
+        foreach((string name, bool skipRead, int delayFree, int safePointEvery) in variants)
+        {
+            SkipRead = skipRead;
+            DelayFree = delayFree;
+            SafePointEvery = safePointEvery;
+            Console.WriteLine($"| {name} | " + string.Join(" | ", backends.Select(backend =>
+            {
+                string cell = RunChild(backend, "throughput", liveFraction);
+                return double.TryParse(cell, NumberStyles.Number, CultureInfo.InvariantCulture, out double rate) && rate > 0
+                    ? $"{cell} ({threads * AverageObject * 1e9 / (rate * MiB):N0} ns)"
+                    : cell;
+            })) + " |");
+        }
+        SkipRead = false;
+        DelayFree = 0;
+        SafePointEvery = 1;
     }
     #endregion
 

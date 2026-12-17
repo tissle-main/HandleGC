@@ -57,6 +57,14 @@ try
                 compareRun = (args[index + 1], args[index + 2], double.Parse(args[index + 3], CultureInfo.InvariantCulture));
                 index += 3;
                 break;
+            case "--variant":
+            {
+                int[] variant = args[++index].Split(',').Select(value => int.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+                Comparison.SkipRead = variant[0] != 0;
+                Comparison.DelayFree = variant[1];
+                Comparison.SafePointEvery = variant[2];
+                break;
+            }
             case "--fractions":
                 Measurements.Fractions = Comparison.Fractions = args[++index].Split(',').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
                 break;
