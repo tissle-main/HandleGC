@@ -123,6 +123,9 @@ internal static unsafe class Measurements
             case "decommit":
                 Decommit();
                 break;
+            case "compare":
+                Comparison.Run();
+                break;
             case "all":
                 AllocationRate();
                 Latency();
@@ -130,7 +133,7 @@ internal static unsafe class Measurements
                 Memory();
                 break;
             default:
-                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks, decommit or all");
+                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks, decommit, compare or all");
                 return 1;
         }
         return 0;

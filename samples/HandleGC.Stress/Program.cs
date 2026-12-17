@@ -8,12 +8,13 @@ using System.Globalization;
 //Stress test with self-checking objects (stage 6.2).
 //Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS]
 //Live slots default to 48000 in total, split between the mutators.
-//Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]
+//Measurements (stage 8): HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|compare|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]
 GCConfig config = new() { MutatorThreadCount = Environment.ProcessorCount, GCIdleWaitMilliseconds = 0 };
 double durationSeconds = double.PositiveInfinity;
 int seed = Environment.TickCount;
 int liveSlots = 0;
 string? measure = null;
+(string Backend, string Part, double Fraction)? compareRun = null;
 try
 {
     for(int index = 0; index < args.Length; index++)
@@ -41,8 +42,15 @@ try
             case "--measure":
                 measure = args[++index];
                 break;
+            case "--backends":
+                Comparison.Backends = args[++index].Split(',');
+                break;
+            case "--compare-run":
+                compareRun = (args[index + 1], args[index + 2], double.Parse(args[index + 3], CultureInfo.InvariantCulture));
+                index += 3;
+                break;
             case "--fractions":
-                Measurements.Fractions = args[++index].Split(',').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+                Measurements.Fractions = Comparison.Fractions = args[++index].Split(',').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
                 break;
             case "--batches":
                 Measurements.Batches = args[++index].Split(',').Select(value => int.Parse(value, CultureInfo.InvariantCulture) * 1024).ToArray();
@@ -65,8 +73,12 @@ catch(Exception exception) when(exception is FormatException or IndexOutOfRangeE
 {
     Console.Error.WriteLine(exception.Message);
     Console.Error.WriteLine("Usage: HandleGC.Stress [--threads N] [--duration SECONDS] [--live-fraction P] [--live-slots N] [--seed N] [--lower-space MIB] [--decommit-delay MS]");
-    Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..]");
+    Console.Error.WriteLine("       HandleGC.Stress --measure alloc-rate|latency|safepoint|memory|overload|chunks|decommit|compare|all [--threads N] [--step-seconds S] [--fractions F,..] [--rates MIBS,..] [--batches KIB,..] [--backends handlegc,dotnet,dotnet-server,malloc,mimalloc]");
     return 1;
+}
+if(compareRun is var (backend, part, fraction))
+{
+    return Comparison.RunBackend(backend, part, fraction);
 }
 if(measure is not null)
 {
