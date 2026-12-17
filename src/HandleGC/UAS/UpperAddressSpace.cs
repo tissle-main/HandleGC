@@ -52,11 +52,14 @@ internal static unsafe class UpperAddressSpace
     }
 
     /// <summary>
-    /// Allocates memory for the upper address space and initializes globals and hardware threads
+    /// Reserves memory for the upper address space and initializes globals and hardware threads
     /// </summary>
     /// <param name="config">Runtime configuration</param>
     /// <remarks>
-    /// Lower address space must be initialized before this call, because hardware threads take allocation regions
+    /// Lower address space must be initialized before this call, because hardware threads take allocation regions.
+    /// Only the globals, the hardware threads and the bitmap are committed here. The handle table is committed as chunks
+    /// are taken (<see cref="Handles.HandleTable.EnsureCommitted"/>); the unmanaged heap is not used yet and stays reserved.
+    /// Fresh committed memory is zero, so nothing is cleared
     /// </remarks>
     internal static void Init(GCConfig config)
     {
@@ -64,15 +67,16 @@ internal static unsafe class UpperAddressSpace
         GlobalsSize = GetGlobalsSize(config.MutatorThreadCount);
         UnmanagedHeapSize = Size - GlobalsSize - HandleTableBitmapSize - HandleTableSize;
 
-        StartAddress = VirtualMemory.ReserveAndCommit(Size);
+        StartAddress = VirtualMemory.Reserve(Size);
+        VirtualMemory.Commit(StartAddress, GlobalsSize + HandleTableBitmapSize);
         Globals = (Globals*)StartAddress;
         HardwareThreads = (HardwareThread*)(StartAddress + HardwareThreadsOffset);
         HandleTableBitmap = StartAddress + GlobalsSize;
         HandleTable = (ulong*)(HandleTableBitmap + HandleTableBitmapSize);
         UnmanagedHeap = (byte*)HandleTable + HandleTableSize;
 
-        NativeMemory.Clear(StartAddress, (nuint)Size);
         NativeMemory.Fill(HandleTableBitmap, (nuint)HandleTableBitmapSize, byte.MaxValue);
+        Handles.HandleTable.ResetCommitted();
 
         Globals->Init(HardwareThreads, config.MutatorThreadCount);
     }
@@ -92,6 +96,7 @@ internal static unsafe class UpperAddressSpace
         HandleTableBitmap = null;
         HandleTable = null;
         UnmanagedHeap = null;
+        Handles.HandleTable.ResetCommitted();
         Size = 0;
         GlobalsSize = 0;
         UnmanagedHeapSize = 0;

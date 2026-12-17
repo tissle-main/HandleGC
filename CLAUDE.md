@@ -36,6 +36,10 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
 - Spectre v1: розміри HandleTable і bitmap — ступені двійки (compile-time перевірка); доступ за індексом лише через
   `HandleTable.GetHandle(index)` / `HandleTableBitmap.GetChunk`/`GetWordByIndex` — вони маскують індекс. Не писати
   `UpperAddressSpace.HandleTable + index` напряму. Модель загроз — у README.
+- Верхній простір лише резервується: комітяться `Globals`, апаратні потоки й bitmap, таблиця handle — префіксом кроками
+  `HandleTable.CommitStep` (64 КіБ), коли потік бере chunk за межею (`HandleTable.EnsureCommitted` у `ReserveFreeChunk`; не decommit'иться).
+  Обходи всієї таблиці — лише до `HandleTable.CommittedHandleCount`; тест, що вручну позначає chunk'и зайнятими й запускає GC, мусить
+  їх закомітити. Некерована купа не комітиться.
 - `AllocationRegionHeader` (8 Б) на початку кожного регіону; `allocatedSize` включає заголовок.
 - `ObjectHeader` (16 Б): `Alive | TypeAddress`, `Length` (разом із заголовком), `HandleIndex`.
 - Мертві байти глобальної купи рахують мутатори: `DeleteObject(self, handle)` додає довжину до `HardwareThread.globalHeapDeadBytes`
@@ -72,8 +76,8 @@ C# / .NET (`net11.0`, `AllowUnsafeBlocks`). Автор працює лише з 
   витісняє мутатори й GC, і safepoint'и чекають квантів ОС.
 - Порівняння з .NET GC, `malloc` і mimalloc — `--measure compare [--backends ...]` (кожен варіант в окремому процесі; mimalloc
   збирає `bench/mimalloc/build.ps1`). Результати — `docs/results/2026-12-17-aspire-a515-57-compare.md`: mimalloc швидший у 2,8–3,8 раза,
-  хвіст затримок HandleGC 0,7 мс проти 18–40 мс пауз .NET GC; під сплеском купа HandleGC росте до межі нижнього простору, а
-  верхній простір (~98 МіБ) комітиться повністю.
+  хвіст затримок HandleGC 0,7 мс проти 18–40 мс пауз .NET GC; під сплеском купа HandleGC росте до межі нижнього простору;
+  у спокої після поступового commit таблиці handle — 35 МіБ, як `malloc`/mimalloc.
 - Фрагментація chunk'ів handle після зворотного тиску коштує 0,05–0,7% часу мутатора (`--measure chunks`): політику вибору
   chunk'а свідомо не змінювали; потік спершу пересканує власний chunk, тож бере новий рідко.
 - Зворотний тиск є і для регіонів, і для таблиці handle: без вільного chunk'а мутатор чекає цикл GC (`GCThread.WaitForCycle`),

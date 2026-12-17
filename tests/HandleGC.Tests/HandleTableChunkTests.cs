@@ -16,6 +16,8 @@ public sealed unsafe class HandleTableChunkTests : IDisposable
 
     private static HandleTableChunk NewChunk()
     {
+        //The chunk is used without being reserved: commit it as the reservation would
+        HandleTable.EnsureCommitted(ChunkIndex);
         return new HandleTableChunk(FirstHandle, ChunkIndex * HandleTableChunk.HandleCount);
     }
 

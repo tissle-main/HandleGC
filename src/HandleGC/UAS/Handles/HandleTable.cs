@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using HandleGC.Imports;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace HandleGC.UAS.Handles;
@@ -27,6 +28,66 @@ internal static unsafe class HandleTable
     /// Returns the address of the handle by its index. The only way to turn a handle index into an address
     /// </summary>
     /// <param name="handleIndex">Handle index. Must be less than <see cref="HandleCount"/></param>
+    /// <summary>
+    /// The table is committed from its start in steps of this size (128 chunks): one system call per step
+    /// </summary>
+    internal const ulong CommitStep = 64 * 1024;
+
+    /// <summary>
+    /// Bytes committed from the start of the table. Only grows until <see cref="ResetCommitted"/>; changed under <see cref="commitLock"/>
+    /// </summary>
+    private static ulong committedBytes;
+    private static readonly Lock commitLock = new();
+
+    /// <summary>
+    /// Handles in the committed part of the table. Every chunk a thread has taken is inside it
+    /// </summary>
+    internal static uint CommittedHandleCount => (uint)(Volatile.Read(ref committedBytes) / sizeof(ulong));
+
+    /// <summary>
+    /// Forgets the committed part: called when the upper address space is reserved or released
+    /// </summary>
+    internal static void ResetCommitted()
+    {
+        Volatile.Write(ref committedBytes, 0);
+    }
+
+    /// <summary>
+    /// Commits the table up to the end of the chunk, if it is not committed yet
+    /// </summary>
+    /// <param name="chunkIndex">Chunk that is about to be used</param>
+    /// <exception cref="OutOfMemoryException">Throws if the system cannot commit the memory</exception>
+    /// <remarks>
+    /// Chunks are taken lowest first (<see cref="HandleTableBitmap.ReserveFreeChunk"/>), so a committed prefix covers them with
+    /// few commits. The table is never decommitted: it is small, and a decommit would race with readers of handles
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void EnsureCommitted(uint chunkIndex)
+    {
+        ulong end = ((ulong)(chunkIndex & HandleTableBitmap.ChunkIndexMask) + 1) * HandleTableChunk.HandleCount * sizeof(ulong);
+        if(Volatile.Read(ref committedBytes) < end)
+        {
+            CommitUpTo(end);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CommitUpTo(ulong end)
+    {
+        //A short lock: the holder makes one system call and never waits for the GC, so a mutator spinning here delays a safe point only briefly
+        lock(commitLock)
+        {
+            ulong committed = committedBytes;
+            if(committed >= end)
+            {
+                return;
+            }
+            ulong target = Math.Min((end + CommitStep - 1) / CommitStep * CommitStep, UpperAddressSpace.HandleTableSize);
+            VirtualMemory.Commit((byte*)UpperAddressSpace.HandleTable + committed, target - committed);
+            Volatile.Write(ref committedBytes, target);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ulong* GetHandle(uint handleIndex)
     {

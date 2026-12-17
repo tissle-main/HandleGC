@@ -708,7 +708,7 @@ internal static unsafe class Measurements
             long usedHandles = 0;
             long usedChunks = 0;
             long partlyFilled = 0;
-            for(uint chunk = 0; chunk < HandleTableBitmap.ChunkCount; chunk++)
+            for(uint chunk = 0; chunk < HandleTable.CommittedHandleCount / HandleTableChunk.HandleCount; chunk++)
             {
                 ulong* first = HandleTable.GetHandle(chunk * HandleTableChunk.HandleCount);
                 int used = 0;

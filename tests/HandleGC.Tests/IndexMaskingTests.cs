@@ -43,6 +43,7 @@ public sealed unsafe class IndexMaskingTests : IDisposable
     {
         Runtime.Init(new GCConfig());
         uint lastChunk = (uint)HandleTableBitmap.ChunkCount - 1;
+        HandleTable.EnsureCommitted(lastChunk);
         HandleTableChunk chunk = HandleTableBitmap.GetChunk(lastChunk);
         Assert.Equal(lastChunk, chunk.ChunkIndex);
         Assert.True(chunk.Scan());

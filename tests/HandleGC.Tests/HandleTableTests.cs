@@ -21,6 +21,7 @@ public sealed unsafe class HandleTableTests : IDisposable
     /// </summary>
     private static void FillChunk(uint chunkIndex, params int[] freeSlots)
     {
+        HandleTable.EnsureCommitted(chunkIndex);
         ulong* first = UpperAddressSpace.HandleTable + chunkIndex * HandleTableChunk.HandleCount;
         for(int slot = 0; slot < HandleTableChunk.HandleCount; slot++)
         {
@@ -164,7 +165,8 @@ public sealed unsafe class HandleTableTests : IDisposable
             FillChunk(chunk, 7);
         }
 
-        //Only the first four words are free: chunks are reused quickly
+        //Only the first four words are free: chunks are reused quickly. The GC scans the occupied chunks, so they are committed
+        HandleTable.EnsureCommitted((uint)HandleTableBitmap.ChunkCount - 1);
         for(uint word = 4; word < HandleTableBitmap.WordCount; word++)
         {
             Words[word] = 0;
@@ -269,7 +271,7 @@ public sealed unsafe class HandleTableTests : IDisposable
         //Occupied handles = live objects, and they are exactly the live handles
         HashSet<nint> expected = liveHandles.SelectMany(handles => handles).Where(handle => handle != 0).ToHashSet();
         long occupied = 0;
-        for(ulong index = 0; index < totalHandles; index++)
+        for(ulong index = 0; index < Math.Min(totalHandles, HandleTable.CommittedHandleCount); index++)
         {
             ulong value = UpperAddressSpace.HandleTable[index];
             if(value == 0)

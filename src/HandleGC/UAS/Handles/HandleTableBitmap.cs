@@ -131,6 +131,17 @@ internal static unsafe class HandleTableBitmap
                 Volatile.Write(ref self->ownedChunkIndex, globalChunkIndex);
                 if(MarkOccupied(globalChunkIndex))
                 {
+                    //Commit before the first use. On failure give the chunk back before the owner index: the GC skips it meanwhile
+                    try
+                    {
+                        HandleTable.EnsureCommitted(globalChunkIndex);
+                    }
+                    catch(OutOfMemoryException)
+                    {
+                        MarkFree(globalChunkIndex);
+                        Volatile.Write(ref self->ownedChunkIndex, HardwareThread.NoChunk);
+                        throw;
+                    }
                     success = true;
                     return GetChunk(globalChunkIndex);
                 }

@@ -64,6 +64,7 @@ internal unsafe struct Globals
             hthread->seenEpoch = epoch.value;
             hthread->ownedChunkIndex = (uint)index;
             HandleTableBitmap.MarkOccupied((uint)index);
+            HandleTable.EnsureCommitted((uint)index);
             hthread->handleTableChunk = HandleTableBitmap.GetChunk((uint)index);
             hthread->allocationRegion = AllocationHeap.TakeFreeRegion(out bool success);
             if(!success)

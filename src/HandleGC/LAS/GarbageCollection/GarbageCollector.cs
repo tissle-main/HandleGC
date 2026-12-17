@@ -446,6 +446,8 @@ internal static unsafe class GarbageCollector
                 {
                     continue;
                 }
+                //An occupied chunk without an owner has been used, so it is committed
+                Debug.Assert((globalChunkIndex + 1) * HandleTableChunk.HandleCount <= HandleTable.CommittedHandleCount, "Occupied chunk is not committed");
                 HandleTableChunk chunk = HandleTableBitmap.GetChunk(globalChunkIndex);
                 if(chunk.Scan())
                 {

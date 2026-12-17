@@ -29,10 +29,12 @@ public sealed unsafe class HandleTableBackpressureTests : IDisposable
     }
 
     /// <summary>
-    /// Marks every chunk occupied, as if all of them were left full by other threads
+    /// Marks every chunk occupied, as if all of them were left full by other threads. Such chunks would have been committed
+    /// when the threads took them, and the GC scans them, so the whole table is committed
     /// </summary>
     private static void OccupyAllChunks()
     {
+        HandleTable.EnsureCommitted((uint)HandleTableBitmap.ChunkCount - 1);
         for(uint word = 0; word < HandleTableBitmap.WordCount; word++)
         {
             Volatile.Write(ref Words[word], 0);
@@ -91,6 +93,7 @@ public sealed unsafe class HandleTableBackpressureTests : IDisposable
 
             //Every handle of every other chunk is used. They all point to one real object: in Debug the GC checks
             //after each cycle that handles point inside a heap
+            HandleTable.EnsureCommitted((uint)HandleTableBitmap.ChunkCount - 1);
             ulong value = Volatile.Read(ref *first);
             for(uint index = HandleTableChunk.HandleCount; index < HandleTable.HandleCount; index++)
             {

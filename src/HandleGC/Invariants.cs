@@ -105,7 +105,8 @@ internal static unsafe class Invariants
 
         //2, 5. Handles: no flags between collections, address inside a heap, and in quiescent mode a bijection with alive objects
         long usedHandles = 0;
-        for(uint index = 0; index < HandleTable.HandleCount; index++)
+        //Handles outside of the committed part are not in use and cannot be read
+        for(uint index = 0; index < HandleTable.CommittedHandleCount; index++)
         {
             ulong value = Volatile.Read(ref *HandleTable.GetHandle(index));
             if(value == 0)
