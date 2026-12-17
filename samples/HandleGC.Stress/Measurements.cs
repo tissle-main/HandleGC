@@ -126,6 +126,9 @@ internal static unsafe class Measurements
             case "compare":
                 Comparison.Run();
                 break;
+            case "fragmentation":
+                Comparison.RunFragmentation();
+                break;
             case "all":
                 AllocationRate();
                 Latency();
@@ -133,7 +136,7 @@ internal static unsafe class Measurements
                 Memory();
                 break;
             default:
-                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks, decommit, compare or all");
+                Console.Error.WriteLine($"Unknown measurement: {mode}. Use alloc-rate, latency, safepoint, memory, overload, chunks, decommit, compare, fragmentation or all");
                 return 1;
         }
         return 0;

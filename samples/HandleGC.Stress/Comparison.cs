@@ -113,6 +113,8 @@ internal static unsafe partial class Comparison
         {
             Console.WriteLine($"| {backend} | {RunChild(backend, "memory", MemoryFraction)} |");
         }
+
+        RunFragmentation();
     }
 
     private static string Describe(string backend)
@@ -212,6 +214,10 @@ internal static unsafe partial class Comparison
 
     private static string Measure<B, TRef>(string part, double liveFraction) where B : struct, IBackend<TRef>
     {
+        if(part == "fragmentation")
+        {
+            return MeasureFragmentation<B, TRef>();
+        }
         int threads = Measurements.Threads;
         double step = Measurements.StepSeconds;
         Volatile.Write(ref stop, false);
