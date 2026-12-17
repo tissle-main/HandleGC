@@ -245,6 +245,12 @@ internal static unsafe partial class Comparison
                 result = rate.ToString("N0", CultureInfo.InvariantCulture);
                 break;
             }
+            case "breakdown":
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(step));
+                result = MeasureBreakdown(threads, step);
+                break;
+            }
             case "latency":
             {
                 Thread.Sleep(TimeSpan.FromSeconds(step));
